@@ -33,13 +33,20 @@ Give each project its own conversations, dictate a draft and ask the assistant t
 </table>
 
 <details>
+<summary><strong>Watch the monitor drawer open and close</strong></summary>
+
+![The monitor drawer slides in as the conversation adjusts to the available space](docs/screenshots/monitor-motion.webp)
+
+</details>
+
+<details>
 <summary><strong>See Telegram permissions in the light theme</strong></summary>
 
 [![Telegram permission groups in the Windows light theme](docs/screenshots/permissions.png)](docs/screenshots/permissions.png)
 
 </details>
 
-All four images were captured from the running Windows app with an English demo profile. Select an image to open it at full size.
+The four screenshots and the animation were captured from the running Windows app with an English demo profile. Select an image to open it at full size.
 
 ## Quick start
 

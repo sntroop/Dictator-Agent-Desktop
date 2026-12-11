@@ -1,6 +1,6 @@
 # Dictator Agent Desktop
 
-A Windows desktop assistant for project conversations, local voice dictation, and monitoring your own Telegram accounts. [Русский](README.md)
+A Windows desktop assistant for project conversations, local voice dictation, and monitoring your own Telegram accounts. [Русский](README.ru.md)
 
 ![Project chat in the Windows application](docs/screenshots/workspace.png)
 
