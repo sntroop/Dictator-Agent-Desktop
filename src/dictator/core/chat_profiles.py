@@ -4,6 +4,12 @@ from hashlib import sha256
 from .jsonstore import JsonStore
 
 
+def native_telegram_account(chat: str | None) -> str | None:
+    """The native Telegram session uses its hexadecimal user ID, including the test-DC bit."""
+    match = re.fullmatch(r"local-td-([0-9a-f]{1,16})", chat or "")
+    return str(int(match[1], 16)) if match else None
+
+
 class ChatProfiles:
     def __init__(self, path):
         self.store = JsonStore(path)

@@ -38,6 +38,7 @@ from ..contracts import (
     ToolResult,
     browser_download_dir,
 )
+from ..core.chat_profiles import native_telegram_account
 from .actions_core import checked_link
 from .activity import ActivityLog, preview
 from .catalog import CATALOG
@@ -390,9 +391,14 @@ class Gate:
         if qualified:
             params["chat"] = qualified[2]
         if account is None:
-            # Only Telegram conversation keys have a numeric account prefix. Other sources use the default.
+            native = native_telegram_account(chat_key)
             prefix = re.match(r"^(\d+)-", chat_key or "")
-            account = prefix[1] if prefix else getattr(self.executor, "default_account", None)
+            if native is not None:
+                if native not in self.executor.accounts and action != "switch_account":
+                    raise TelegramActionError("Connect this Telegram account in Dictator › Telegram › Add account.")
+                account = native
+            else:
+                account = prefix[1] if prefix else getattr(self.executor, "default_account", None)
         if action == "batch":
             return await self._batch(params, ctx, account)
         tool = CATALOG.get(action)

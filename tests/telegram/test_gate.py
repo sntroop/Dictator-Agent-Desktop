@@ -63,6 +63,26 @@ async def test_agent_can_count_live_connections_without_reading_identities_or_sw
     assert not (await service.call(name, args, ctx())).ok
 
 
+async def test_native_client_uses_active_account_without_changing_global_default(setup):
+    from unittest.mock import AsyncMock
+
+    harness, gate, _client, _desk, _store, _activity = setup
+    second, _ = make_executor(harness=harness)
+    account = second.accounts["1000"]
+    account.key, account.display = "2000", "Second"
+    gate.executor.add_account("2000", account)
+    execute = gate.executor.execute = AsyncMock(return_value={})
+    session = ToolContext(chat="local-td-7d0")
+    await gate.run("read_messages", {"chat": "42"}, ctx=session)
+    assert execute.await_args.kwargs["account"] == "2000"
+    await gate.run("read_messages", {"chat": "1000:42"}, ctx=session)
+    assert execute.await_args.kwargs["account"] == "1000"
+    with pytest.raises(TelegramActionError, match="Connect this Telegram account"):
+        await gate.run("read_messages", {"chat": "42"}, ctx=ToolContext(chat="local-td-270f"))
+    assert execute.await_count == 2
+    assert gate.executor.default_account == "1000"
+
+
 async def test_concurrent_accounts_are_addressed_independently(setup):
     import asyncio
 

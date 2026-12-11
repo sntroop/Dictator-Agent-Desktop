@@ -21,6 +21,7 @@ from typing import Any
 from aiohttp import web
 
 from ..contracts import TelegramActionError, ToolContext
+from ..core.chat_profiles import native_telegram_account
 from ..core.harness import Harness
 from ..core.jsonstore import atomic_write_bytes, atomic_write_json
 
@@ -75,6 +76,8 @@ class ClientAPI:
         r = self.app.router
         r.add_get("/v1/status", self.status)
         r.add_post("/v1/message", self.message)
+        r.add_post("/v1/telegram/message", self.message)
+        r.add_get("/v1/telegram/history", self.history)
         r.add_post("/v1/cancel", self.cancel)
         r.add_post("/v1/reset", self.reset)
         r.add_post("/v1/command", self.command)
@@ -152,6 +155,8 @@ class ClientAPI:
     async def message(self, request: web.Request) -> web.StreamResponse:
         body = await self._json(request)
         chat = str(body.get("chat", "")).strip()
+        if request.path == "/v1/telegram/message" and native_telegram_account(chat) is None:
+            return web.json_response({"error": "bad Telegram chat"}, status=400)
         if not chat or len(chat) > 32:
             return web.json_response({"error": "bad chat"}, status=400)
         turns = self.h.turns
@@ -160,7 +165,8 @@ class ClientAPI:
         audio = base64.b64decode(body["audio"]) if body.get("audio") else None
         gen = turns.message(chat, str(body.get("text", "")), files=body.get("files"), audio=audio,
                             own=body.get("own"), agent=body.get("agent"), plan=bool(body.get("plan")),
-                            temporary=bool(body.get("temporary")))
+                            temporary=bool(body.get("temporary")),
+                            desktop=native_telegram_account(chat) is not None)
         if not body.get("stream"):
             final: dict[str, Any] = {}
             async for line in gen:
@@ -225,6 +231,8 @@ class ClientAPI:
     async def history(self, request: web.Request) -> web.Response:
         hist = self.h.components.get("history")
         chat = request.query.get("chat", "")
+        if request.path == "/v1/telegram/history" and native_telegram_account(chat) is None:
+            return web.json_response({"error": "bad Telegram chat"}, status=400)
         return web.json_response({"messages": hist.messages(chat) if hist and chat else []})
 
     async def transcribe(self, request: web.Request) -> web.Response:

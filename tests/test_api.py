@@ -10,8 +10,10 @@ from dictator.core.paths import Paths
 class FakeTurns:
     def __init__(self):
         self.cancelled = []
+        self.messages = []
 
     async def message(self, chat, text, **kw):
+        self.messages.append((chat, kw))
         yield {"turn": "t1"}
         yield {"delta": "sa"}
         yield {"delta": "lom"}
@@ -86,6 +88,30 @@ async def test_message_plain_and_bad_chat(client):
     assert (await r.json())["reply"] == "salom"
     r = await c.post("/v1/message", json={"chat": "", "text": "hi"}, headers=auth(api.full_token))
     assert r.status == 400
+
+
+@pytest.mark.parametrize(("chat", "desktop"), [
+    ("local-td-1a2b", True), ("local-td-deadbeef01", True),
+    ("local-1", False), ("local-td-bogus", False), ("local-td-" + "a" * 17, False),
+])
+async def test_native_telegram_chat_context(client, chat, desktop):
+    c, api = client
+    response = await c.post("/v1/message", json={"chat": chat, "text": "hi", "desktop": True},
+                            headers=auth(api.full_token))
+    assert response.status == 200
+    assert api.h.turns.messages[-1][1]["desktop"] is desktop
+
+
+async def test_native_routes_require_full_token_and_account_id(client):
+    c, api = client
+    for token, expected in [(api.setup_token, 403), (api.full_token, 200)]:
+        headers = auth(token)
+        assert (await c.get("/v1/telegram/history?chat=local-td-1a", headers=headers)).status == expected
+        assert (await c.post("/v1/telegram/message", json={"chat": "local-td-1a", "text": "hi"},
+                             headers=headers)).status == expected
+    assert (await c.get("/v1/telegram/history?chat=local-1", headers=auth(api.full_token))).status == 400
+    assert (await c.post("/v1/telegram/message", json={"chat": "local-1", "text": "hi"},
+                         headers=auth(api.full_token))).status == 400
 
 
 async def test_tokens_persist_across_instances(tmp_path, monkeypatch):
