@@ -9,6 +9,8 @@ Settings, chats, memory, logs and downloaded models live in `%LOCALAPPDATA%\Dict
 Setup). API keys, the ChatGPT and Telegram sign-ins and other secrets are encrypted there with Windows DPAPI, so only
 your Windows account can read them. Uninstalling asks whether to delete this folder.
 
+Unsent desktop drafts and their attached files are saved in the local profile so they can be restored after a restart. The desktop composer clears the saved draft when you send it, remove its contents, or delete the chat.
+
 ## What leaves your PC, and only when you set it up
 
 Dictator sends data only to the services you configure or turn on in it, and only what those services need to work:

@@ -13,6 +13,7 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import Path
+from sqlite3 import Error as SQLiteError
 
 from PySide6.QtCore import (
     QBuffer,
@@ -196,10 +197,12 @@ def chat_source(chat: str) -> str:
     return "bot" if chat == BOT_CHAT else "api"
 
 
-def chat_name(chat: str, messages: list[dict]) -> str:
+def chat_name(chat: str, messages: list[dict], history=None) -> str:
     """The row title: the bot chat is one long conversation, the others are named after their first message."""
     if chat_source(chat) == "bot":
         return tr("chat.src.bot")
+    if history and chat_source(chat) == "desktop":
+        return history.custom_title(chat) or chat_title(messages)
     return chat_title(messages)
 
 
@@ -558,6 +561,24 @@ class ChatPage(Wallpaper):
         self.preview = None
         lay.addWidget(self.bar)
         self.input = self.bar.input
+        history = h.components.get("history")
+        self.drafts = history.drafts if history and self.source == "desktop" else None
+        self._draft_timer = QTimer(self, interval=350, singleShot=True)
+        self._draft_timer.timeout.connect(self._save_draft)
+        if self.drafts:
+            try:
+                text, files = self.drafts.load(chat)
+            except (OSError, SQLiteError) as exc:
+                self.h.log("chat", f"Draft load failed: {exc}")
+                self.drafts = None
+                text, files = "", []
+            self.input.setPlainText(text)
+            self.attachments = files
+            self.strip.show_files(files)
+            self.bar.has_files = bool(files)
+            self.bar.refresh()
+            self.input.textChanged.connect(self._draft_timer.start)
+            QApplication.instance().aboutToQuit.connect(self.flush_draft)
         self._render_timer = QTimer(self, interval=80, singleShot=True)
         self._render_timer.timeout.connect(self._flush_live)
         hist = h.components.get("history")
@@ -581,7 +602,21 @@ class ChatPage(Wallpaper):
     def hideEvent(self, event) -> None:  # noqa: N802
         if self.bar.voice_state in ("opening", "recording"):
             self.voice.cancel()
+        self.flush_draft()
         super().hideEvent(event)
+
+    def _save_draft(self, files=None):
+        if self.drafts:
+            try:
+                self.drafts.save(self.chat, self.input.toPlainText(), files)
+            except (OSError, SQLiteError) as exc:
+                self.h.log("chat", f"Draft save failed: {exc}")
+                self.input.setToolTip(tr("workspace.draft_save_failed"))
+
+    def flush_draft(self):
+        if self._draft_timer.isActive():
+            self._draft_timer.stop()
+            self._save_draft()
 
     def _status_changed(self, _status: object) -> None:
         if self.isVisible():                      # a hidden page refreshes in showEvent
@@ -709,6 +744,7 @@ class ChatPage(Wallpaper):
         preview.open()
 
     def _update_files(self, skipped: list[str] | None = None) -> None:
+        self._save_draft(self.attachments)
         self.strip.show_files(self.attachments)
         self.bar.has_files = bool(self.attachments)
         self.bar.refresh()
@@ -740,7 +776,7 @@ class ChatPage(Wallpaper):
 
     # sending ----------------------------------------------------------------------------------------------------
     def title(self) -> str:
-        return chat_name(self.chat, self.messages)
+        return chat_name(self.chat, self.messages, self.h.components.get("history"))
 
     def new_chat(self) -> None:
         """Start another chat; this one stays in the list. Without a window, fall back to clearing this one."""
@@ -807,8 +843,9 @@ class ChatPage(Wallpaper):
             return
         draft = self.attachments
         files = [{k: v for k, v in f.items() if k != "size"} for f in draft]
-        self.clear_attachments()
         self.input.clear()
+        self.clear_attachments()
+        self._draft_timer.stop()
         msg = {"role": "user", "text": text, "at": time.time()}
         if draft:
             msg["attachments"] = draft
@@ -1702,6 +1739,8 @@ class MainWindow(QMainWindow):
         self.side.projects.open_chat.connect(self.open_library_chat)
         self.side.projects.project_chat.connect(self.new_project_chat)
         self.side.projects.move_chat.connect(self._project_menu)
+        self.side.projects.rename_project.connect(self.rename_project)
+        self.side.projects.remove_project.connect(self.remove_project)
         self.side.agents.create.connect(self.new_agent)
         self.side.agents.open_chat.connect(self.open_library_chat)
         self._last_chat = LOCAL_CHAT
@@ -1719,6 +1758,9 @@ class MainWindow(QMainWindow):
         self._mtimes = self._scan_chats()
         for chat in reversed(self._saved_chats() or [LOCAL_CHAT]):
             self._insert_chat(chat)
+        for chat in (*self.history.named_chats(), *self.history.drafts.chats()) if self.history else ():
+            if chat not in self.holders:
+                self._insert_chat(chat)
         for chats in self.projects.folders.values():
             for chat in chats:
                 if chat not in self.holders:
@@ -1793,6 +1835,9 @@ class MainWindow(QMainWindow):
                             on_pin=lambda c=chat: self.toggle_pin(c), is_pinned=lambda c=chat: c in self.pins,
                             open_page=self.show_page, open_monitors=self.monitor_panel.toggle)
             if chat_source(chat) == "desktop":
+                rename_action = page.more.menu().addAction(tr("workspace.rename_chat"), lambda: self.rename_chat(chat))
+                page.more.menu().insertAction(page.pin_action, rename_action)
+
                 def fill_project_menu():
                     page.move_menu.clear()
                     self._move_menu(chat, page.move_menu)
@@ -1885,13 +1930,18 @@ class MainWindow(QMainWindow):
 
     def new_chat(self) -> None:
         """Open a fresh desktop chat at the top; an untouched empty one is reused instead of piling up."""
+        saved_drafts = self.history.drafts.chats() if self.history else []
         for chat in self.chat_ids():
             page = self.pages.get(chat)
             if (chat_source(chat) == "desktop" and self.projects.owner(chat) is None and not self._messages(chat)
+                    and not (self.history and (self.history.custom_title(chat) or chat in saved_drafts))
                     and not (page and (page.busy or page.input.toPlainText() or page.attachments))):
                 self.show_page("chat:" + chat)
                 return
-        chat = f"local-{int(time.time() * 1000)}"
+        stamp = int(time.time() * 1000)
+        while f"local-{stamp}" in self.holders:
+            stamp += 1
+        chat = f"local-{stamp}"
         self._insert_chat(chat)
         self.show_page("chat:" + chat)
 
@@ -1972,9 +2022,44 @@ class MainWindow(QMainWindow):
             self.pages[chat].show_header()
         self.refresh_rows()
 
+    def display_chat_name(self, chat, messages):
+        return chat_name(chat, messages, self.history)
+
+    def rename_chat(self, chat):
+        if self.history is None:
+            return
+        name = ask_text(self, tr("workspace.rename_chat"), tr("workspace.name"),
+                        self.display_chat_name(chat, self._messages(chat)))
+        if name is not None:
+            self.history.rename(chat, name)
+            self._refresh_library()
+
+    def _refresh_library(self):
+        for page in self.pages.values():
+            page.show_header()
+        self.refresh_rows()
+
+    def rename_project(self, project):
+        name = ask_text(self, tr("workspace.rename_project"), tr("workspace.name"), project)
+        if name is None or not name.strip():
+            return
+        try:
+            self.projects.rename(project, name)
+        except ValueError:
+            QMessageBox.information(self, tr("workspace.projects"), tr("workspace.duplicate_project"))
+            return
+        self._refresh_library()
+
+    def remove_project(self, project):
+        if confirm_box(self, tr("workspace.remove_explanation", name=project),
+                       tr("workspace.remove_project"), danger=True):
+            self.projects.remove(project)
+            self._refresh_library()
+
     def _project_menu(self, chat, pos):
         menu = QMenu(self)
-        self._move_menu(chat, menu)
+        menu.addAction(tr("workspace.rename_chat"), lambda: self.rename_chat(chat))
+        self._move_menu(chat, menu.addMenu(tr("workspace.move")))
         menu.exec(pos)
         menu.deleteLater()
 
@@ -1985,6 +2070,9 @@ class MainWindow(QMainWindow):
         if key not in self.keys:
             return
         page = self.pages.pop(chat, None)
+        if page is not None:
+            page._draft_timer.stop()
+            page.drafts = None
         over = page.turn_over if page is not None and page.busy else None
         if self.h.turns is not None:
             self.bridge.run_async(self._forget(chat, over))
@@ -2168,7 +2256,7 @@ class MainWindow(QMainWindow):
         if not self.isActiveWindow():
             tray = self.h.components.get("tray")
             if tray is not None:
-                tray.showMessage(chat_name(chat, self._messages(chat)), plain(entry.get("text", ""), 200))
+                tray.showMessage(self.display_chat_name(chat, self._messages(chat)), plain(entry.get("text", ""), 200))
 
     def _row_menu(self, pos: QPoint) -> None:
         item = self.nav.itemAt(pos)
@@ -2185,6 +2273,7 @@ class MainWindow(QMainWindow):
         menu.addAction(icons.icon("unpin" if pinned else "pin", c.muted, 20),
                        tr("chat.unpin" if pinned else "chat.pin"), lambda: self.pin_chat(chat, not pinned))
         if chat_source(chat) == "desktop":
+            menu.addAction(tr("workspace.rename_chat"), lambda: self.rename_chat(chat))
             self._move_menu(chat, menu.addMenu(tr("workspace.move")))
         menu.addAction(icons.icon("trash", c.danger, 20), tr("chat.delete"), lambda: self.delete_chat(chat))
         menu.exec(self.nav.viewport().mapToGlobal(pos))
@@ -2307,7 +2396,7 @@ class MainWindow(QMainWindow):
         self.side.chats_button.setVisible(not q)
         row = self.nav.currentRow()
         selected = self.keys[row][5:] if 0 <= row < len(self.keys) and self.keys[row].startswith("chat:") else ""
-        projects = [(None, name, [(cid, chat_name(cid, self._messages(cid))) for cid in chats])
+        projects = [(None, name, [(cid, self.display_chat_name(cid, self._messages(cid))) for cid in chats])
                     for name, chats in self.projects.folders.items()]
         agents = [(a.chat_key, a.name, []) for a in self.agent_hub.agents.visible()] if self.agent_hub else []
         self.side.projects.render(projects, selected, q)
@@ -2412,7 +2501,7 @@ class MainWindow(QMainWindow):
                 else:
                     text, at, mine = tr("chat.empty.title"), None, False
                 specialist = self.agent_hub.agents.for_session(chat) if self.agent_hub and chat_source(chat) == "agent" else None
-                title = specialist.name if specialist else chat_name(chat, msgs)
+                title = specialist.name if specialist else self.display_chat_name(chat, msgs)
                 glyph = chat_glyph(chat)
                 n = self.unread.get(chat, 0)
                 letter = "" if glyph else (title[:1].upper() if msgs else "D")

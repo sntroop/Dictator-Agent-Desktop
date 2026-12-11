@@ -189,10 +189,8 @@ class SchedulesPage(QWidget):
     def targets(self) -> list[tuple[str, str]]:
         out: list[tuple[str, str]] = []
         if self.main is not None:
-            from .window import chat_title
-
             for chat in self.main.chat_ids():
-                out.append((chat, "💬 " + chat_title(self.main._messages(chat))))
+                out.append((chat, "💬 " + self.main.display_chat_name(chat, self.main._messages(chat))))
         if self.h.components.get("bot") is not None:
             out.append((BOT_CHAT, "🤖 " + tr("page.bot")))
         return out or [("local-1", tr("app.name"))]

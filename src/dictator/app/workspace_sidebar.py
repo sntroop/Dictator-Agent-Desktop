@@ -136,6 +136,8 @@ class SectionToggle(QToolButton):
 class LibrarySection(QFrame):
     open_chat = Signal(str)
     project_chat = Signal(str)
+    rename_project = Signal(str)
+    remove_project = Signal(str)
     move_chat = Signal(str, object)
     create = Signal()
 
@@ -216,6 +218,9 @@ class LibrarySection(QFrame):
                 menu = QMenu(self)
                 menu.addAction(tr("workspace.in_project", name=item.text(0)),
                                lambda: self.project_chat.emit(item.text(0)))
+                name = item.text(0)
+                menu.addAction(tr("workspace.rename_project"), lambda: self.rename_project.emit(name))
+                menu.addAction(tr("workspace.remove_project"), lambda: self.remove_project.emit(name))
                 menu.exec(self.tree.viewport().mapToGlobal(pos))
                 menu.deleteLater()
 

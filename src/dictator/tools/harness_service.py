@@ -9,7 +9,6 @@ import re
 from typing import Any
 
 from ..contracts import ConfirmRequest, ToolContext
-from ..core.chat_projects import first_chat_title
 from .kit import Service, ToolFailure, bool_arg, caller_chat, int_arg, text_arg, tool
 
 VM_SERVER_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -84,7 +83,7 @@ class HarnessService(Service):
         else:
             page = members[offset:offset + 40]
             def listing():
-                titles = [first_chat_title(turns.history.messages(m)) or None for m in page]
+                titles = [turns.history.title(m, turns.history.messages(m)) or None for m in page]
                 return {"titles": titles, "chats": [{"chat_id": m, "title": title} for m, title in zip(page, titles, strict=True)],
                         "next_offset": offset + len(page) if offset + len(page) < len(members) else None}
             result = await asyncio.to_thread(listing)

@@ -1773,3 +1773,70 @@ def test_html_dashboard_reacts_to_agent_edits_and_live_results(harness, bridge, 
     until(lambda: win.side.isVisible())
     win.hide()
     win.deleteLater()
+
+def test_chat_and_project_names_survive_reopen_and_folder_removal(harness, bridge, qapp, monkeypatch):
+    from dictator.api.history import ChatHistory
+    from dictator.app import window as w
+    from dictator.core.chat_projects import ChatProjects
+
+    win = w.MainWindow(harness, bridge)
+    chat = win.chat.chat
+    history = harness.components["history"]
+    history.append(chat, "user", "Original request")
+    history.append(chat, "assistant", "Preserve this answer.")
+    win.projects.add("Drafts")
+    win.move_chat(chat, "Drafts")
+    monkeypatch.setattr(w, "ask_text", lambda *args, **kwargs: "Release notes")
+    win.rename_chat(chat)
+    monkeypatch.setattr(w, "ask_text", lambda *args, **kwargs: "Studio")
+    win.rename_project("Drafts")
+    assert win.chat.top.title.full_text() == "Release notes"
+    assert "Studio" in win.chat.top.subtitle.full_text()
+    assert ChatProjects(win.projects.path).owner(chat) == "Studio"
+    reloaded = ChatHistory(history.folder)
+    assert reloaded.project_context((chat,), "local-other")[0]["title"] == "Release notes"
+    monkeypatch.setattr(w, "confirm_box", lambda *args, **kwargs: False)
+    win.remove_project("Studio")
+    assert win.projects.owner(chat) == "Studio"
+    monkeypatch.setattr(w, "confirm_box", lambda *args, **kwargs: True)
+    win.remove_project("Studio")
+    assert ChatProjects(win.projects.path).owner(chat) is None
+    assert not win.nav.isRowHidden(win.keys.index("chat:" + chat))
+    assert reloaded.messages(chat)[-1]["text"] == "Preserve this answer."
+    reloaded.rename(chat, "")
+    assert reloaded.title(chat, reloaded.messages(chat)) == "Original request"
+    win.hide()
+    win.deleteLater()
+    qapp.processEvents()
+
+def test_unsent_desktop_draft_restores_caption_and_attachment(tmp_path, harness, bridge, qapp):
+    from dictator.api.history import ChatHistory
+    from dictator.app import window as w
+
+    win = w.MainWindow(harness, bridge)
+    page = win.chat
+    cid = page.chat
+    source = tmp_path / "catalog.txt"
+    source.write_bytes(b"Inventory")
+    page.add_files([str(source)])
+    source.unlink()
+    page.input.setPlainText("Send after review")
+    page.flush_draft()
+
+    reopened = w.MainWindow(harness, bridge)
+    reopened.open_library_chat(cid)
+    assert reopened.chat.input.toPlainText() == "Send after review"
+    assert reopened.chat.attachments[0]["data"] == b"Inventory"
+    reopened.new_chat()
+    assert reopened.chat.chat != cid and not reopened.chat.input.toPlainText()
+    reopened.open_library_chat(cid)
+    reopened.chat.clear_attachments()
+    reopened.chat.input.clear()
+    reopened.chat.flush_draft()
+    drafts = ChatHistory(harness.components["history"].folder).drafts
+    assert drafts.load(cid) == ("", [])
+    assert cid not in drafts.chats()
+    for window in (win, reopened):
+        window.hide()
+        window.deleteLater()
+    qapp.processEvents()

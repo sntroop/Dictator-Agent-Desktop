@@ -27,6 +27,19 @@ class ChatProjects:
         self._save({**self.folders, name: []})
         return name
 
+    def rename(self, current: str, name: str) -> None:
+        if current not in self.folders:
+            raise KeyError(current)
+        name = name.strip()[:80].strip()
+        if not name or any(key.casefold() == name.casefold() for key in self.folders if key != current):
+            raise ValueError(name)
+        if current != name:
+            self._save({name if key == current else key: chats for key, chats in self.folders.items()})
+
+    def remove(self, name: str) -> None:
+        if name in self.folders:
+            self._save({key: members for key, members in self.folders.items() if key != name})
+
     def owner(self, chat: str) -> str | None:
         return next((name for name, chats in self.folders.items() if chat in chats), None)
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ..core.chat_projects import first_chat_title
 from ..core.jsonstore import JsonStore
+from .chat_drafts import ChatDrafts
 
 MAX_MESSAGES = 400
 SEED_BYTES = 24 * 1024
@@ -47,6 +48,32 @@ def _safe(chat: str) -> str:
 class ChatHistory:
     def __init__(self, folder: Path):
         self.folder = folder
+        self.drafts = ChatDrafts(folder / "metadata" / "drafts.sqlite3")
+        self._names = JsonStore(folder / "metadata" / "titles.json", dict)
+
+    def named_chats(self) -> tuple[str, ...]:
+        return tuple(self._names.value)
+
+    def custom_title(self, chat: str) -> str:
+        return self._names.value.get(chat, "")
+
+    def rename(self, chat: str, title: str) -> None:
+        title = " ".join(title.split())[:100].rstrip()
+        if title == self.custom_title(chat):
+            return
+
+        def change(names):
+            updated = dict(names)
+            if title:
+                updated[chat] = title
+            else:
+                updated.pop(chat, None)
+            return updated
+
+        self._names.update(change)
+
+    def title(self, chat: str, messages: list[dict]) -> str:
+        return self.custom_title(chat) or first_chat_title(messages)
 
     def _store(self, chat: str) -> JsonStore:
         return JsonStore(self.folder / f"{_safe(chat)}.json", list)
@@ -100,7 +127,7 @@ class ChatHistory:
                 if len(excerpt) == 6:
                     break
             if excerpt:
-                result.append({"chat_id": chat, "title": first_chat_title(messages), "messages": excerpt[::-1]})
+                result.append({"chat_id": chat, "title": self.title(chat, messages), "messages": excerpt[::-1]})
             if len(result) == 4:
                 break
         return result
@@ -160,6 +187,8 @@ class ChatHistory:
 
     def delete(self, chat: str) -> None:
         """Forget a chat entirely (its file goes too)."""
+        self.rename(chat, "")
+        self.drafts.save(chat, "", [])
         path = self.folder / f"{_safe(chat)}.json"
         try:
             path.unlink(missing_ok=True)

@@ -20,7 +20,19 @@ def home(tmp_path, monkeypatch):
 
 def read_status(path: Path) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    # The installer polls again if Windows briefly denies a read during the heartbeat's atomic replace.
+    import time
+
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            break
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+    for line in lines:
         key, _, value = line.partition("=")
         out.setdefault(key, []).append(value)
     return out
