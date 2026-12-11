@@ -2189,7 +2189,8 @@ class MainWindow(QMainWindow):
     def _tick(self) -> None:
         self._sync_chats()
         if self.isVisible() and not self.isMinimized():  # in the tray nothing shows; showEvent catches up
-            self.refresh_rows()
+            if not self.telegram_workspace.compact:
+                self.refresh_rows()
             self.monitor_panel.check_dashboard_edit()
 
     def compose_menu(self):
@@ -3050,6 +3051,14 @@ class MainWindow(QMainWindow):
         return hit[1]
 
     def refresh_rows(self) -> None:
+        workspace = self.telegram_workspace
+        if workspace.compact:
+            page = self.pages.get(workspace.chat)
+            if page is not None:
+                title = self.display_chat_name(workspace.chat, page.messages)
+                if page.top.title.full_text() != title:
+                    page.top.title.setText(title)
+            return
         subs = self.subtitles()
         st = self.h.status
         for i, key in enumerate(self.keys):

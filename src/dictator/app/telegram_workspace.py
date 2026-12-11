@@ -94,8 +94,10 @@ class TelegramWorkspace:
         self.compact = compact
         if compact:
             self.main.open_library_chat(self.chat)
-        elif restore:
-            self.restore_view()
+        else:
+            if restore:
+                self.restore_view()
+            self.main.refresh_rows()
         self.notify_host()
         for button in self.controls:
             button.setVisible(compact)

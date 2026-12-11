@@ -50,6 +50,32 @@ def bridge(harness):
     return Bridge(harness)
 
 
+def test_compact_chat_skips_hidden_navigation(harness, bridge, monkeypatch):
+    from dictator.app.window import MainWindow
+
+    win = MainWindow(harness, bridge)
+    try:
+        chat = "local-td-1a"
+        win.open_library_chat(chat)
+        workspace = win.telegram_workspace
+        workspace.chat, workspace.compact = chat, True
+        calls = []
+        original = win.subtitles
+
+        def record():
+            calls.append(True)
+            return original()
+
+        monkeypatch.setattr(win, "subtitles", record)
+        win.refresh_rows()
+        assert not calls
+        workspace.compact = False
+        win.refresh_rows()
+        assert calls
+    finally:
+        win.deleteLater()
+
+
 def test_appended_finds_only_what_the_saved_history_added():
     from dictator.app.window import appended
 
