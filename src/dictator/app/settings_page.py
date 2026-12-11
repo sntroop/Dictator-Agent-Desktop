@@ -43,10 +43,10 @@ GUIDE = ("model", "agent", "telegram", "bot", "dictation")
 OPTIONAL = {"telegram", "bot", "dictation"}
 GROUPS = (
     ("settings.group.agent", ("model", "agent", "memory", "skills", "secrets")),
-    ("settings.group.connections", ("telegram", "bot")),
+    ("settings.group.connections", ("telegram", "bot", "calendar", "phone")),
     ("settings.group.computer", ("dictation", "windows")),
 )
-SECTIONS = ("model", "agent", "memory", "skills", "secrets", "telegram", "bot", "dictation", "windows", "about")
+SECTIONS = ("model", "agent", "memory", "skills", "secrets", "telegram", "bot", "calendar", "phone", "dictation", "windows", "about")
 UI_STATE = "app-ui.json"
 
 

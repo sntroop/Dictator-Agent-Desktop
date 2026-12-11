@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..contracts import ConfirmRequest, ConfirmResult, ToolContext, ToolResult
+from .code_jobs import TOOLS as CODE_TOOLS
+from .code_jobs import CodeJobs
 from .desktop import DesktopControl
 from .desktop import tools as desktop_tools
 from .files import FileGate, FileGateError, TextPreview
@@ -19,6 +21,8 @@ from .mcp_client import MCPError
 from .mcp_servers import MCPServers
 from .powershell import TOOL as POWERSHELL_TOOL
 from .powershell import PowerShellError, PowerShellTool
+from .render import TOOLS as RENDER_TOOLS
+from .render import RenderJobs
 from .scripts import SCRIPTS, ScriptBroker
 
 Confirm = Callable[[ConfirmRequest], Awaitable[ConfirmResult]]
@@ -123,6 +127,8 @@ class MacMCPService:
     confirm: Confirm
     log: Callable[[str], None] = lambda m: None
 
+    renders: RenderJobs | None = None
+    coding: CodeJobs | None = None
     name: str = "macmcp"
     timeout: int = 330
     parallel: bool | list[str] = False
@@ -133,6 +139,8 @@ class MacMCPService:
 
     def tools(self) -> list[dict[str, Any]]:
         return [
+            *(RENDER_TOOLS if self.renders else []),
+            *(CODE_TOOLS if self.coding else []),
             {"name": "list_mac_tools",
              "description": "MCP servers the user connected on their Windows PC in Dictator (for example Blender, a "
                             "shared folder, a browser), each with its tools, their input schemas and the user's rule: "
@@ -162,6 +170,16 @@ class MacMCPService:
 
     async def call(self, action: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         args = args if isinstance(args, dict) else {}
+        if self.coding and action in {"claude_code", "claude_code_status", "claude_code_stop"}:
+            try:
+                return ToolResult(ok=True, result=await self.coding.call(action, args, ctx), fence=_fence())
+            except (ValueError, OSError) as e:
+                return ToolResult(ok=False, error=str(e))
+        if self.renders and action in {"render_on_mac", "mac_render_status"}:
+            try:
+                return ToolResult(ok=True, result=await self.renders.call(action, args, ctx))
+            except (ValueError, OSError) as e:
+                return ToolResult(ok=False, error=str(e))
         if action == "list_mac_tools":
             catalog = await self.servers.catalog()
             result: dict[str, Any] = {"servers": catalog}

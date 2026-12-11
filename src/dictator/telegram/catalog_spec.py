@@ -169,7 +169,8 @@ t(
     "messages",
     A,
     "chat!;limit:i=Messages to return (default 20, capped by the user's max messages);before:i=Only messages older "
-    "than this id;after:i=Only messages newer than this id;date:s=Day YYYY-MM-DD (messages up to the end of it);topic",
+    "than this id;after:i=Only messages newer than this id;date:s=Day YYYY-MM-DD (messages up to the end of it);topic;"
+    "oldest:b;from:s;since:s;until:s;types:s[];forwarded:e(only|exclude);forwarded_from:s;audience:e(public)",
     "Read the latest messages of a chat, newest first: id, date, sender, text, media.",
 )
 t("get_messages", "messages", A, "chat!;message_ids!", "Read specific messages by id.")
@@ -196,8 +197,8 @@ t(
     A,
     "query:s=Search text (may be empty with type or from);chat=Limit to one chat (otherwise all chats);limit:i;"
     "from:s=Only from this sender;type:e(photo|video|file|link|voice|music|gif|poll|pinned|round|url|mention);"
-    "topic",
-    "Search messages in one chat or in all chats.",
+    "topic;since:s;until:s;types:s[];forwarded:e(only|exclude);forwarded_from:s;offset:i;context:i",
+    "Search messages in a chat or globally. Dates are UTC or durations such as 7d. Use next_offset to page.",
 )
 t("list_topics", "messages", A, "chat!;query:s;limit:i", "Forum topics of a group.")
 t(
@@ -222,7 +223,7 @@ t(
     "send_message",
     "writing",
     C,
-    "chat!;text!;reply_to;topic;silent;schedule;link_preview:b",
+    "chat!;text!;reply_to;topic;silent;schedule;schedule_at:s;quote:s;effect:s;when_online:b;link_preview:b",
     "Send a text message as the user.",
 )
 t("edit_message", "writing", C, "chat!;message_id!;text!", "Edit one of the user's messages.")

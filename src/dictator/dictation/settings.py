@@ -14,10 +14,10 @@ from .gesture import MODES, Configuration, effective_mode
 from .shortcut import CANCEL_DEFAULT, CTRL_WIN, ShortcutBinding
 
 ONBOARDING_STEPS = ("intro", "permissions", "speech", "tryIt", "ready")
-HUD_POSITIONS = ("top", "bottom", "hidden")
+HUD_POSITIONS = ("top", "bottom", "taskbar", "caret", "hidden")
 HUD_PLACEMENTS = ("below",)                  # menuBar / notch don't exist on Windows
-PROCESSING_LOOKS = ("flow", "pulse", "sweep")
-ENGINE_CHOICES = ("automatic", "whisper", "external")
+PROCESSING_LOOKS = ("flow", "pulse", "sweep", "lightning", "duck")
+ENGINE_CHOICES = ("automatic", "whisper", "external", "tinyasr")
 WHISPER_MODELS = ("auto", "tiny", "base", "small", "medium", "large-v3", "large-v3-turbo", "distil-large-v3")
 WHISPER_DEVICES = ("auto", "cpu", "cuda")
 APP_RULES = ("paste", "type", "copy")
@@ -56,7 +56,7 @@ _KEYS = {
     "onboarding": "onboarding", "lastDetectedLanguage": "last_detected_language",
     "typeAsYouSpeak": "type_as_you_speak", "cleanUp": "clean_up", "muteOtherAudio": "mute_other_audio",
     "whisperModel": "whisper_model", "whisperDevice": "whisper_device", "livePreview": "live_preview",
-    "appRules": "app_rules",
+    "appRules": "app_rules", "wordFlight": "word_flight",
 }
 
 
@@ -78,6 +78,7 @@ class DictationSettings:
     hud_position: str = "top"
     hud_placement: str = "below"
     processing_look: str = "flow"
+    word_flight: bool = False
     restore_clipboard: bool = True
     copy_only: bool = False
     onboarding: Onboarding = field(default_factory=Onboarding)
@@ -152,6 +153,7 @@ class DictationSettings:
             hud_position=_choice(data.get("hudPosition"), HUD_POSITIONS, d.hud_position),
             hud_placement=_choice(data.get("hudPlacement"), HUD_PLACEMENTS, d.hud_placement),
             processing_look=_choice(data.get("processingLook"), PROCESSING_LOOKS, d.processing_look),
+            word_flight=_bool(data.get("wordFlight"), d.word_flight),
             restore_clipboard=_bool(data.get("restoreClipboard"), d.restore_clipboard),
             copy_only=_bool(data.get("copyOnly"), d.copy_only),
             onboarding=Onboarding.from_json(data.get("onboarding")),

@@ -14,12 +14,17 @@ from typing import Any, Awaitable, Callable, Coroutine, TypeVar
 
 from ..contracts import AgentLink, AssistantMessage, Deliverer, TelegramExecutor, ToolService, Transcriber, TurnService
 from .approvals import ApprovalCenter, RememberedAnswers
+from .card_library import CardLibrary
+from .chat_profiles import ChatProfiles
 from .chat_projects import ChatProjects
 from .chat_settings import ChatSettings
 from .config import ConfigStore, HarnessConfig
 from .journal import Journal
+from .jsonstore import JsonStore
+from .navigation_history import NavigationHistory
 from .paths import Paths
 from .secrets import SecretStore
+from .shortcuts import Shortcuts
 
 T = TypeVar("T")
 
@@ -41,6 +46,11 @@ class Harness:
         self.journal = Journal(self.paths.journal)
         self.secrets = SecretStore(self.paths.secrets, log=lambda m: self.log("secrets", m))
         self.chat_projects = ChatProjects(self.paths.state_file("chat-projects.json"))
+        self.chat_profiles = ChatProfiles(self.paths.state_file("chat-profiles.json"))
+        self.shortcuts = Shortcuts(self.paths.state_file("prompt-shortcuts.json"))
+        self.card_library = CardLibrary(self.paths.state_file("desktop-cards.json"))
+        self.chat_ui = JsonStore(self.paths.state_file("desktop-chat-ui.json"))
+        self.navigation = NavigationHistory(self.paths.state_file("navigation-history.json"))
         self.chat_settings = ChatSettings(self.paths.state_file("chat-settings.json"),
                                           seal=lambda: getattr(self.components.get("seal"), "state", None),
                                           log=lambda m: self.log("chat", m))

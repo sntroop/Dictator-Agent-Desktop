@@ -1008,6 +1008,18 @@ class TelethonExecutor:
         except Exception:
             return None
 
+    async def folder_peers(self, account, folder_id):
+        from .actions_core import folders, in_folder, visible_dialogs
+
+        acct = self._account(account)
+        if not acct.connected:
+            await acct.ensure_connected()
+        x = X(self, acct, "list_chats")
+        selected = next((item for item in await folders(x) if item.id == folder_id), None)
+        if selected is None:
+            raise TelegramActionError("The assigned Telegram folder is unavailable.")
+        return {peer_id(d.entity) for d in await visible_dialogs(x, refresh=True) if in_folder(selected, d)}
+
     async def describe(
         self, chat: Any, *, account: str | None = None, what: str = "chat", loose: bool = False
     ) -> dict[str, Any]:

@@ -18,6 +18,8 @@ from importlib import resources
 from pathlib import Path
 
 from ..core.harness import Harness
+from ..core.jsonstore import JsonStore
+from . import toolbox
 from .docker import Docker, DockerError
 from .runtime import AgentRuntime, free_port
 
@@ -66,11 +68,34 @@ class DockerRuntime(AgentRuntime):
     def __init__(self, harness: Harness):
         super().__init__(harness)
         self.docker = Docker(harness.config.dockerContext)
+        self.toolbox = JsonStore(harness.paths.state_file("docker-toolbox.json"))
+        self.package_lock = asyncio.Lock()
         self._logs: asyncio.Task | None = None
 
     @property
     def base_image(self) -> str:
-        return f"{self.h.config.agentImage}:base"
+        return toolbox.image_name(self.h.config.agentImage, self.toolbox.value)
+
+    async def _build_toolbox(self, spec):
+        if not self.h.config.internet or self.h.config.lockdown:
+            raise ValueError("Package downloads require internet access in the agent settings.")
+        repository = self.h.config.agentImage
+        target = toolbox.image_name(repository, spec)
+        await self.docker.run("build", "--progress=plain", "-t", target, "-", timeout=280,
+                              input=toolbox.recipe(repository + ":base", spec))
+        return target
+
+    async def add_packages(self, updates):
+        async with self.package_lock:
+            current = self.toolbox.value
+            combined = toolbox.merge(current, updates)
+            target = toolbox.image_name(self.h.config.agentImage, combined)
+            if not await self.docker.image_exists(self.h.config.agentImage + ":base"):
+                raise ValueError("Provision the Docker agent first.")
+            if combined != current or not await self.docker.image_exists(target):
+                await self._build_toolbox(combined)
+                self.toolbox.replace(combined)
+            return {"packages": combined, "image": target, "applies_to": "new containers and clean resets"}
 
     @property
     def relay_image(self) -> str:
@@ -94,8 +119,12 @@ class DockerRuntime(AgentRuntime):
             raise RuntimeError("Docker Desktop ishlamayapti. Uni ishga tushiring.")
         if not await self.docker.image_exists(self.relay_image):
             await self._build(self.relay_image, build_context("relay", self.h.paths.cache), "Relay")
-        if not await self.docker.image_exists(self.base_image):
-            await self._build(self.base_image, build_context("agent", self.h.paths.cache), "Agent tasviri")
+        stock = self.h.config.agentImage + ":base"
+        if not await self.docker.image_exists(stock):
+            await self._build(stock, build_context("agent", self.h.paths.cache), "Agent tasviri")
+        async with self.package_lock:
+            if self.base_image != stock and not await self.docker.image_exists(self.base_image):
+                await self._build_toolbox(self.toolbox.value)
         (self.h.paths.vm / "image.json").write_text(f'{{"version": {IMAGE_VERSION}}}\n', encoding="utf-8")
 
     async def _wanted_network(self) -> list[str]:

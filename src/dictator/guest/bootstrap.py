@@ -53,7 +53,7 @@ class McpService:
             args.append("parallel")
         if self.parallel_tools or not self.parallel:
             wait = max(10, self.timeout - 190)
-            if self.id in ("telegram", "gmail"):
+            if self.id in ("telegram", "gmail", "googlecalendar"):
                 args.append(f"wait={wait}")
         return args
 
@@ -79,6 +79,8 @@ SERVICES: list[McpService] = [
     McpService("web", 200, parallel=True),
     McpService("media", 300, parallel=True),
     McpService("gmail", 400, parallel_tools=["search", "read"]),
+    McpService("googlecalendar", 400, parallel_tools=["calendar_list_calendars", "calendar_list_events",
+                                                       "calendar_find_free_time"]),
     McpService("phone", (30 + 3) * 60),
     McpService("packs", 600, parallel_tools=["overview", "search", "read"]),   # skill packs (dictator.packs)
 ]

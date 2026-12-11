@@ -93,3 +93,16 @@ async def test_tokens_persist_across_instances(tmp_path, monkeypatch):
     h = Harness(Paths(tmp_path))
     a, b = ClientAPI(h), ClientAPI(h)
     assert a.full_token == b.full_token and a.setup_token == b.setup_token != a.full_token
+
+
+async def test_desktop_shortcuts_require_full_scope_and_deliver_editable_draft(client):
+    from unittest.mock import AsyncMock
+
+    c, api = client
+    desk = api.h.components["desktop_intent"] = AsyncMock(return_value={"opened": True})
+    url = "/v1/desktop/draft"
+    body = {"chat": "local-example", "text": "Review this"}
+    assert (await c.post(url, json=body, headers=auth(api.setup_token))).status == 403
+    assert (await c.post(url, json={**body, "chat": "../example"}, headers=auth(api.full_token))).status == 400
+    assert (await c.post(url, json=body, headers=auth(api.full_token))).status == 200
+    desk.assert_awaited_once_with("draft", "local-example", "Review this")

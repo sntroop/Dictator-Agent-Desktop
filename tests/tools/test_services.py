@@ -12,7 +12,7 @@ from dictator.tools.secrets_service import shell_quote
 
 def test_catalog_shape(stack):
     expected = {"memory": 220, "tasks": 330, "secrets": 240, "web": 200, "plugins": 700, "harness": 330,
-                "media": 300, "gmail": 400, "phone": 1980}
+                "media": 300, "gmail": 400, "googlecalendar": 400, "phone": 1980, "widgets": 60}
     assert {k: v.timeout for k, v in stack.items()} == expected
     assert stack["web"].parallel is True and stack["gmail"].parallel == ["search", "read"]
     assert "ask_agent" in stack["tasks"].parallel

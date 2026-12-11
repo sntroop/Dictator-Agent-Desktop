@@ -2,8 +2,8 @@
 
 GAP (study 02 §6): `dynamic_agent_client`, `ext_agent_host_id`, the `chatgpt.tokens.use.direct` scope and
 `x-codex-turn-state` belong to ChatGPT's private "agent plan sharing" interface. They are ported as the
-upstream app uses them, but whether OpenAI accepts them from a Windows client is unverified. The
-WebSocket transport (`responses_websockets`) is not ported; HTTP SSE is used for every request.
+upstream app uses them. Live account compatibility depends on the provider. The optional WebSocket mode
+falls back to HTTP SSE only when socket negotiation fails before sending a model request.
 
 Credentials JSON in the DPAPI secret `chatgpt-oauth`:
   {clientId, hostId, email, subject, idToken, accessToken, refreshToken, expiresAt, scopes, savedAt}
@@ -390,6 +390,7 @@ class ChatGPTForwarder:
         self.log = log
         self.base = base
         self.turn_states = TurnStates()
+        self._ws_retry_after = 0.0
         self.drop_service_tier = False
         self._gave_up: dict[str, float] = {}
         self._loop_cuts: dict[str, float] = {}
@@ -434,6 +435,7 @@ class ChatGPTForwarder:
             return e.status, json.dumps({"error": {"message": str(e), "type": "chatgpt"}}).encode()
         streaming = chat.get("stream") is True
         opts = dict(options)
+        socket_mode = opts.pop("websocket", False)
         if self.drop_service_tier:
             opts.pop("service_tier", None)
         request = self.build_request(chat, opts)
@@ -455,7 +457,7 @@ class ChatGPTForwarder:
                                                     responses.StreamTranslator.output_limit_for(
                                                         max_tokens if isinstance(max_tokens, int) else None),
                                                     loop_guard)
-            result = await self._attempt(headers, body, translator, start, write, peer_closed, conversation)
+            result = await self._attempt(headers, body, translator, start, write, peer_closed, conversation, socket_mode)
             if result == "stalled" and not translator.started:
                 self.log(f"ChatGPT didn't answer (attempt {attempt} of {ATTEMPTS})")
                 continue
@@ -472,8 +474,17 @@ class ChatGPTForwarder:
         self._gave_up[conversation] = time.time()
         return 504, _timeout_body()
 
+    def _upstream_headers(self, headers, conversation):
+        from .usage import parse_codex_headers
+
+        limits = parse_codex_headers(headers)
+        if limits is not None:
+            self.last_usage = limits
+        if value := headers.get("x-codex-turn-state"):
+            self.turn_states.put(conversation, value)
+
     async def _attempt(self, headers: dict[str, str], body: bytes, translator: responses.StreamTranslator,
-                       start: SendStart, write: SendChunk, peer_closed: Callable[[], bool], conversation: str
+                       start: SendStart, write: SendChunk, peer_closed: Callable[[], bool], conversation: str, socket_mode: bool = False
                        ) -> str | tuple[int, bytes] | None:
         emitted: tuple[int, bytes] | None = None
 
@@ -487,6 +498,47 @@ class ChatGPTForwarder:
                 elif kind == "respond":
                     emitted = value
 
+        if socket_mode and time.monotonic() >= self._ws_retry_after:
+            try:
+                ws_headers = {k: v for k, v in headers.items() if k.lower() not in ("content-type", "accept")}
+                ws_headers["OpenAI-Beta"] = "responses_websockets=2026-02-06"
+                ws = await asyncio.wait_for(self._session().ws_connect(f"{self.base}/responses", headers=ws_headers,
+                                              max_msg_size=8 * 1024 * 1024), min(5, FIRST_BYTE))
+            except (TimeoutError, aiohttp.ClientError):
+                self._ws_retry_after = time.monotonic() + 120
+            else:
+                try:
+                    # aiohttp exposes the upgrade headers on the underlying ClientResponse.
+                    if upgraded := getattr(ws, "_response", None):
+                        self._upstream_headers(upgraded.headers, conversation)
+                    payload = json.loads(body)
+                    for k in ("stream", "background"):
+                        payload.pop(k, None)
+                    payload["type"] = "response.create"
+                    if peer_closed():
+                        return None
+                    await asyncio.wait_for(ws.send_json(payload), FIRST_BYTE)
+                    translator.head(200)
+                    first = True
+                    while not peer_closed():
+                        packet = await ws.receive(timeout=FIRST_BYTE if first else IDLE)
+                        if packet.type not in (aiohttp.WSMsgType.TEXT, aiohttp.WSMsgType.BINARY):
+                            break
+                        event = json.loads(packet.data)
+                        if not isinstance(event, dict):
+                            raise ValueError("Malformed Responses event")
+                        await emit(translator.feed(b"data: " + json.dumps(event).encode() + b"\n\n"))
+                        first = False
+                        if event.get("type") in ("response.completed", "response.failed", "response.incomplete", "error") or translator.capped:
+                            break
+                    if not peer_closed():
+                        await emit(translator.finish())
+                except (TimeoutError, ValueError, aiohttp.ClientError, OSError) as e:
+                    if not peer_closed():
+                        await emit(translator.finish(str(e) or "WebSocket timed out"))
+                finally:
+                    await ws.close()
+                return emitted
         try:
             resp = await asyncio.wait_for(self._session().post(f"{self.base}/responses", data=body, headers=headers),
                                           FIRST_BYTE)
@@ -497,17 +549,7 @@ class ChatGPTForwarder:
             return emitted
         async with resp:
             translator.head(resp.status)
-            try:
-                from .usage import parse_codex_headers
-
-                limits = parse_codex_headers(resp.headers)
-                if limits is not None:
-                    self.last_usage = limits
-            except Exception:
-                pass
-            value = resp.headers.get("x-codex-turn-state")
-            if value:
-                self.turn_states.put(conversation, value)
+            self._upstream_headers(resp.headers, conversation)
             first = True
             while True:
                 if peer_closed():

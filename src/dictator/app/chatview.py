@@ -147,9 +147,13 @@ class Pill(QLabel):
 class Bubble(QWidget):
     """One message: text (Markdown) plus the time (and read checks for own messages) in the corner."""
 
+    quote = Signal(str)
+    save_prompt = Signal(str)
+
     def __init__(self, text: str, outgoing: bool, at: float | None, tail: bool = True, *,
                  files: list[dict] | None = None, uploads: Path | None = None):
         super().__init__()
+        self.message_actions = None
         self.outgoing, self.tail, self.at = outgoing, tail, at
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         lay = QVBoxLayout(self)
@@ -271,8 +275,18 @@ class Bubble(QWidget):
         menu = QMenu(self)
         copy = menu.addAction(icons.icon("copy", c.muted, 20), tr("chat.copy"))
         selected = self.label.selectedText()
-        if menu.exec(self.mapToGlobal(pos)) is copy:
+        quote = menu.addAction(tr("chat.quote")) if self.raw and self.receivers("2quote(QString)") else None
+        save = menu.addAction(tr("short.save_selection")) if self.raw and self.receivers("2save_prompt(QString)") else None
+        if self.message_actions and (selected or self.raw):
+            self.message_actions(menu, selected or self.raw)
+        picked = menu.exec(self.mapToGlobal(pos))
+        if picked is copy:
             QApplication.clipboard().setText(selected or self.raw)
+        elif picked is not None and picked is quote:
+            self.quote.emit(selected or self.raw)
+        elif picked is not None and picked is save:
+            self.save_prompt.emit(selected or self.raw)
+        menu.deleteLater()
 
     def paintEvent(self, _e: QPaintEvent) -> None:  # noqa: N802
         if not self.outgoing:
@@ -403,9 +417,15 @@ class HistoryPreview(QWidget):
 class MessageView(QWidget):
     """Wallpaper + scrolling column of messages, centred at most 720 px wide, with a scroll-to-bottom button."""
 
-    def __init__(self, *, shared_background: bool = False, uploads: Path | None = None) -> None:
+    quote = Signal(str)
+    card_choice = Signal(object, int)
+    save_prompt = Signal(str)
+
+    def __init__(self, *, shared_background: bool = False, uploads: Path | None = None, loop_status=None) -> None:
         super().__init__()
         self.uploads = uploads
+        self.loop_status = loop_status
+        self.message_actions = None
         self._preview = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -501,9 +521,20 @@ class MessageView(QWidget):
         self.lay.addSpacing(4 if same else 12)
         bubble = Bubble(str(message.get("text", "")), role == "out", at,
                         files=message.get("attachments"), uploads=self.uploads)
+        bubble.message_actions = self.message_actions
+        if self.receivers("2quote(QString)"):
+            bubble.quote.connect(self.quote.emit)
+        if self.receivers("2save_prompt(QString)"):
+            bubble.save_prompt.connect(self.save_prompt.emit)
         row = _Row(bubble, role == "out")
         self.lay.addWidget(row)
         self.rows.append((role, row, bubble))
+        if isinstance(message.get("card"), dict):
+            from .message_card import MessageCard
+
+            widget = MessageCard(message["card"], self.card_choice, loop_status=self.loop_status)
+            self.lay.addWidget(widget)
+            self.rows.append(("card", widget, None))
         if message.get("steps"):
             self._activity_row(message["steps"], live=False)
         self.last_at = at
@@ -567,7 +598,7 @@ class MessageView(QWidget):
                         break
             if bubble is not None:
                 extra -= 1
-        if self.rows and self.rows[0][0] == "activity":
+        while self.rows and self.rows[0][0] in ("activity", "card"):
             _role, orphan, _bubble = self.rows.pop(0)
             self.lay.removeWidget(orphan)
             _discard(orphan)
@@ -825,6 +856,7 @@ class InputBar(QWidget):
         self.controls.addWidget(self.send_btn)
         self.busy = False
         self.has_files = False
+        self.can_queue = False
         self._look: tuple = ()
         self.input.textChanged.connect(self._typed)
         theme.on_change(self, lambda _c: self.refresh(force=True))
@@ -842,7 +874,7 @@ class InputBar(QWidget):
 
     def _typed(self) -> None:
         """Every key press lands here: only an empty <-> non-empty change recolours the send button."""
-        if self.busy:
+        if self.busy and not self.can_queue:
             return
         has_text = self.has_files or bool(self.input.toPlainText().strip())
         if self._look and self._look[1] == has_text:
@@ -868,7 +900,11 @@ class InputBar(QWidget):
         recolor(self.voice_cancel, c.muted)
         self.voice_cancel.setVisible(bool(self.voice_state))
         theme.mark(self.send_btn, idle=not (self.busy or look[1]))
-        if self.busy:
+        if self.busy and self.can_queue and look[1]:
+            self.send_btn.setProperty("glyph", "send")
+            self.send_btn.setToolTip(tr("outbox.queue"))
+            recolor(self.send_btn, "#ffffff")
+        elif self.busy:
             self.send_btn.setProperty("glyph", "stop")
             self.send_btn.setToolTip(tr("btn.stop"))
             recolor(self.send_btn, "#ffffff")

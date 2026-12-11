@@ -94,6 +94,8 @@ STRINGS: dict[str, dict[str, str]] = {
                                  "ru": "Модель речи Whisper недоступна."},
     "error.externalUnavailable": {"uz": "Zaxira nutq xizmati yo‘q.", "en": "No backup speech service is available.",
                                   "ru": "Резервный сервис распознавания недоступен."},
+    "error.tinyNotInstalled": {"uz": "Diktovka sozlamalarida TinyASR modelini yuklang.",
+                               "en": "Download TinyASR in dictation settings.", "ru": "Скачайте TinyASR в настройках диктовки."},
     "error.noEngine": {"uz": "Bu kompyuter tilingizni matnga aylantira olmaydi.",
                        "en": "This PC can't transcribe your language.",
                        "ru": "Этот компьютер не может распознать ваш язык."},

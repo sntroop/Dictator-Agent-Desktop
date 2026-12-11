@@ -36,7 +36,9 @@ def test_install_registers_guest_compatible_services(tmp_path):
                      "run_powershell", "get_windows_guide", "inspect_windows_apps", "operate_windows_apps",
                      "get_windows_file"]
     assert len(set(names)) == len(names)
-    assert [t["name"] for t in macmcp.tools()] == ["list_mac_tools", "call_mac_tool", "get_mac_file"]
+    assert [t["name"] for t in macmcp.tools()] == ["render_on_mac", "mac_render_status", "claude_code", "claude_code_status",
+                                                   "claude_code_stop", "list_mac_tools",
+                                                   "call_mac_tool", "get_mac_file"]
     for service in (mac, macmcp):
         assert service.timeout > 0 and "Windows" in service.instructions
         for tool in service.tools():

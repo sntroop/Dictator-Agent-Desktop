@@ -26,6 +26,7 @@ from .executor import TelethonExecutor
 from .fastpath import fast_path
 from .permissions import FILE_NAME as PERMISSIONS_FILE
 from .permissions import PermissionStore, TelegramPermissions
+from .phrasebook import Phrasebook
 from .service import Gate, TelegramToolService
 
 __all__ = [
@@ -69,6 +70,7 @@ def install(harness: Any, *, client_factory: Any = None) -> TelethonExecutor:
     harness.components["telegram_activity"] = activity
     harness.components["telegram_gate"] = gate
     harness.components["fast_path"] = fast_path
+    harness.components["telegram_phrasebook"] = Phrasebook(harness.paths.state_file("telegram-phrasebook.json"))
     handlers = getattr(harness, "command_handlers", None)
     if isinstance(handlers, list):
         handlers.append(make_handler(store))

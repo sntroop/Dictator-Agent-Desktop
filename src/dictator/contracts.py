@@ -44,6 +44,7 @@ class ConfirmRequest:
     details: tuple[str, ...] = ()
     notices: tuple[str, ...] = ()
     source: str = ""
+    peer_context: tuple[str, str, str] | None = None  # account, peer ID, display title
 
     def remember_key(self) -> str:
         return self.key or f"{self.kind}|{self.title}"
@@ -404,6 +405,7 @@ class AssistantMessage:
     file: dict[str, Any] | None = None    # {name, mime, data(base64), voice?}
     agent: str | None = None
     agent_name: str | None = None
+    card: dict[str, Any] | None = None
 
 
 Deliverer = Callable[[AssistantMessage], Awaitable[bool]]

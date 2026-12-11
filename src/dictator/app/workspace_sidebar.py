@@ -139,6 +139,7 @@ class LibrarySection(QFrame):
     rename_project = Signal(str)
     remove_project = Signal(str)
     move_chat = Signal(str, object)
+    profile = Signal(str, object)
     create = Signal()
 
     def __init__(self, kind):
@@ -178,7 +179,8 @@ class LibrarySection(QFrame):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._context)
         self.body.content.addWidget(self.tree)
-        self.add = QPushButton(tr("workspace.new_project" if kind == "projects" else "workspace.new_agent"))
+        create_key = {"projects": "new_project", "agents": "new_agent", "groups": "new_group"}[kind]
+        self.add = QPushButton(tr("workspace." + create_key))
         self.add.setObjectName("SidebarShortcut")
         self.add.clicked.connect(self.create.emit)
         self.add.setIconSize(QSize(17, 17))
@@ -210,6 +212,9 @@ class LibrarySection(QFrame):
 
     def _context(self, pos):
         item = self.tree.itemAt(pos)
+        if item and self.kind in ("agents", "groups"):
+            self.profile.emit(item.data(0, Qt.ItemDataRole.UserRole), self.tree.viewport().mapToGlobal(pos))
+            return
         if item and self.kind == "projects":
             key = item.data(0, Qt.ItemDataRole.UserRole)
             if key:
@@ -224,9 +229,9 @@ class LibrarySection(QFrame):
                 menu.exec(self.tree.viewport().mapToGlobal(pos))
                 menu.deleteLater()
 
-    def render(self, rows, selected, query=""):
+    def render(self, rows, selected, query="", stickers=None):
         # Each row is (chat id or None for a folder, title, child chat rows).
-        signature = (rows, selected, query)
+        signature = (rows, selected, query, stickers)
         if self.signature == signature:
             return
         self.signature = signature
@@ -234,6 +239,10 @@ class LibrarySection(QFrame):
                     if (item := self.tree.topLevelItem(i)).isExpanded()}
         self.query = query
         self.tree.blockSignals(True)
+        for clip in getattr(self, "_clips", []):
+            clip.stop()
+            clip.deleteLater()
+        self._clips = []
         self.tree.clear()
         c = theme.current()
         for key, title, children in rows:
@@ -245,6 +254,12 @@ class LibrarySection(QFrame):
             item.setToolTip(0, title)
             item.setData(0, Qt.ItemDataRole.UserRole, key)
             item.setIcon(0, icons.icon("folder" if key is None else "person", c.muted, 16))
+            if stickers and stickers.get(key):
+                from .agent_sticker import movie
+                clip = movie(stickers[key], QSize(20, 20), self.tree,
+                             lambda pixmap, row=item: row.setIcon(0, QIcon(pixmap)))
+                if clip:
+                    self._clips.append(clip)
             if key is None:
                 item.setIcon(1, icons.icon("plus", c.accent, 16))
                 item.setToolTip(1, tr("workspace.in_project", name=title))
@@ -276,8 +291,8 @@ class LibrarySection(QFrame):
 
 
 class AgentEditor(Sheet):
-    def __init__(self, parent):
-        super().__init__(sheet_host(parent), tr("workspace.new_agent"))
+    def __init__(self, parent, agent=None):
+        super().__init__(sheet_host(parent), tr("workspace.profile" if agent else "workspace.new_agent"))
         box = self.body
         self.name = QLineEdit(maxLength=60)
         self.initial_focus = self.name
@@ -291,7 +306,10 @@ class AgentEditor(Sheet):
             box.addWidget(field)
         self.instructions.setPlaceholderText(tr("workspace.example"))
         self.button(tr("btn.cancel"), self.reject)
-        self.create_button = self.button(tr("workspace.create"), self.accept, primary=True)
+        self.create_button = self.button(tr("btn.save" if agent else "workspace.create"), self.accept, primary=True)
+        if agent:
+            self.name.setText(agent.name)
+            self.instructions.setPlainText(agent.instructions)
 
         def validate():
             value = self.instructions.toPlainText().strip()

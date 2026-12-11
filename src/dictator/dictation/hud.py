@@ -11,9 +11,21 @@ import sys
 import time
 from typing import Any
 
-from PySide6.QtCore import QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import (
+    QEasingCurve,
+    QObject,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from .indicator import NOTICE_DURATION, IndicatorModel
 from .text import visible_tail
@@ -52,6 +64,26 @@ def _apply_overlay_styles(widget: QWidget) -> None:
     user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                     ctypes.c_int, ctypes.c_uint]
     user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+
+
+def caret_position():
+    widget = QApplication.focusWidget()
+    if widget and QApplication.activeWindow() and hasattr(widget, "cursorRect"):
+        return widget.mapToGlobal(widget.cursorRect().bottomLeft())
+    if sys.platform == "win32":
+        from .win.focus import gui_caret_rect
+
+        rect = gui_caret_rect()
+        if rect:
+            x, y, _, height = rect
+            for screen in QGuiApplication.screens():
+                origin = screen.geometry().topLeft()
+                scale = screen.devicePixelRatio()
+                point = QPoint(origin.x() + round((x - origin.x()) / scale),
+                               origin.y() + round((y + height - origin.y()) / scale))
+                if screen.geometry().contains(point):
+                    return point
+    return None
 
 
 class _Overlay(QWidget):
@@ -95,6 +127,32 @@ class _Plate(_Overlay):
         phase = hud.model.phase
         t = time.monotonic()
         color = ERROR if phase == "failed" else ACCENT
+        if hud.processing_look == "duck":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#f5c44b"))
+            lift = 1.5 * math.sin(t * 5)
+            p.drawEllipse(QRectF(49, 20 + lift, 40, 16))
+            p.drawEllipse(QRectF(76, 8 + lift, 20, 20))
+            p.setBrush(QColor("#19212c"))
+            p.drawEllipse(QRectF(89, 13 + lift, 3, 3))
+            p.setBrush(QColor("#ef8c3d"))
+            gap = (hud.history[-1] * 5 if phase == "recording" else 1 + math.sin(t * 7))
+            p.drawPolygon([QPointF(94, 18 + lift), QPointF(107, 21 + lift), QPointF(94, 21 + lift)])
+            p.drawPolygon([QPointF(94, 21 + lift + gap), QPointF(104, 21 + lift + gap),
+                           QPointF(94, 24 + lift + gap)])
+            p.end()
+            return
+        if phase == "transcribing" and hud.processing_look == "lightning":
+            bolt = QPainterPath(QPointF(22, 23))
+            for i in range(1, 26):
+                envelope = math.sin(i * math.pi / 26)
+                y = 22 + 8 * envelope * math.sin(i * 2.5 + t * 7) + 4 * envelope * math.sin(i * 1.7 - t * 12)
+                bolt.lineTo(22 + i * 4.7, y)
+            for width, alpha in ((7.0, 35), (3.5, 95), (1.4, 255)):
+                p.strokePath(bolt, QPen(QColor(108, 185, 255, alpha), width, Qt.PenStyle.SolidLine,
+                                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.end()
+            return
         p.setPen(Qt.PenStyle.NoPen)
         x0, y0 = PLATE_PAD_X + SPACING / 2, PLATE_PAD_Y + SPACING / 2
         mid = (ROWS - 1) / 2
@@ -183,6 +241,11 @@ class DictationHUD(QObject):
         self._notice_until = 0.0
         self.plate = _Plate(self)
         self.pill = _Pill()
+        self.flight = _Pill()
+        self.travel = QPropertyAnimation(self.flight, b"pos", self)
+        self.travel.setDuration(400)
+        self.travel.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.travel.finished.connect(self.flight.hide)
         self._timer = QTimer(self)
         self._timer.setInterval(FRAME_INTERVAL_MS)
         self._timer.timeout.connect(self._frame)
@@ -201,6 +264,9 @@ class DictationHUD(QObject):
     def notice(self, text: str) -> None:
         self._call.emit("notice", text)
 
+    def fly_words(self, text: str):
+        self._call.emit("flight", text)
+
     def reset(self) -> None:
         self._call.emit("event", ("reset",))
 
@@ -211,6 +277,18 @@ class DictationHUD(QObject):
     @Slot(str, object)
     def _dispatch(self, kind: str, value: Any) -> None:
         now = time.monotonic()
+        if kind == "flight":
+            dest = caret_position() if self.position != "hidden" else None
+            if dest is not None and value:
+                self.travel.stop()
+                self.flight.set_text(visible_tail(str(value)))
+                start = self.plate.geometry().center() - self.flight.rect().center()
+                self.flight.move(start)
+                self.flight.reveal()
+                self.travel.setStartValue(start)
+                self.travel.setEndValue(dest - QPoint(self.flight.width() // 2, self.flight.height()))
+                self.travel.start()
+            return
         if kind == "event":
             if value[0] == "started":
                 self._live = ""
@@ -280,11 +358,27 @@ class DictationHUD(QObject):
             self._timer.stop()
 
     def _place(self, plate: bool, pill: bool) -> None:
-        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        caret = caret_position() if self.position == "caret" else None
+        screen = QGuiApplication.screenAt(caret if caret is not None else QCursor.pos()) or QGuiApplication.primaryScreen()
         area = screen.availableGeometry()
         cx = area.center().x()
         pw, ph = self.plate.width(), self.plate.height()
-        if self.position == "bottom":
+        if caret is not None:
+            half = max(pw, self.pill.width() if pill else pw) // 2
+            cx = min(area.right() - half, max(area.left() + half, caret.x()))
+            plate_top = max(area.top(), min(caret.y() + 8, area.bottom() - ph - PILL_GAP - PILL_HEIGHT))
+            pill_top = plate_top + (ph + PILL_GAP if plate else 0)
+        elif self.position == "taskbar":
+            full = screen.geometry()
+            half = max(pw, self.pill.width() if pill else pw) // 2
+            cx = area.left() + half + 8 if area.left() > full.left() else area.right() - half - 8
+            if area.top() > full.top():
+                plate_top = area.top() + TOP_OFFSET
+                pill_top = plate_top + (ph + PILL_GAP if plate else 0)
+            else:
+                plate_top = area.bottom() - TOP_OFFSET - ph
+                pill_top = plate_top - PILL_GAP - PILL_HEIGHT
+        elif self.position == "bottom":
             plate_top = area.bottom() - BOTTOM_OFFSET - ph
             pill_top = plate_top - PILL_GAP - PILL_HEIGHT if plate else area.bottom() - BOTTOM_OFFSET - PILL_HEIGHT
         else:
@@ -295,6 +389,8 @@ class DictationHUD(QObject):
             self.pill.move(QPoint(cx - self.pill.width() // 2, pill_top))
 
     def close(self) -> None:
+        self.travel.stop()
+        self.flight.close()
         self._timer.stop()
         self.plate.close()
         self.pill.close()

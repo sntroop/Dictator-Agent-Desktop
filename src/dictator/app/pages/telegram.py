@@ -763,6 +763,9 @@ class TelegramPage(QWidget):
         tabs.addTab(AccountTab(h, bridge, account) if account is not None else _missing(), tr("tg.tab.account"))
         tabs.addTab(PermissionsTab(h, store) if store is not None else _missing(), tr("tg.tab.permissions"))
         tabs.addTab(ActivityTab(h, bridge, activity) if activity is not None else _missing(), tr("tg.tab.activity"))
+        from .telegram_dialogues import TelegramDialogues
+
+        tabs.addTab(TelegramDialogues(h, bridge), tr("tg.dialogues"))
         lay.addWidget(tabs, 1)
 
 

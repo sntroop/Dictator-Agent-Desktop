@@ -78,6 +78,14 @@ def cmd_ask(args) -> int:
     return 0
 
 
+def cmd_desktop(args) -> int:
+    body = {"chat": getattr(args, "chat", ""), "text": " ".join(getattr(args, "text", [])),
+            "account": getattr(args, "account", None)}
+    result = ApiClient().post(f"/v1/desktop/{args.cmd}", body)
+    _print(result)
+    return int("error" in result)
+
+
 def cmd_lifecycle(args) -> int:
     _print(ApiClient().post(f"/v1/agent/{args.cmd}"))
     return 0
@@ -185,10 +193,28 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--mode", choices=["native", "docker"])
     r.set_defaults(fn=cmd_run)
     sub.add_parser("status").set_defaults(fn=cmd_status)
+    from . import evals
+
+    ev = sub.add_parser("eval", help="Compare synthetic cases on the configured model with the previous run")
+    ev.add_argument("--suite", choices=tuple(evals.SUITES), default="default")
+    ev.add_argument("--case", choices=tuple(evals.CASES))
+    ev.add_argument("--list", action="store_true")
+    ev.add_argument("--json", action="store_true")
+    ev.set_defaults(fn=evals.command)
     a = sub.add_parser("ask")
     a.add_argument("chat")
     a.add_argument("text", nargs="+")
     a.set_defaults(fn=cmd_ask)
+    op = sub.add_parser("open", help="Open a Dictator conversation from a Windows shortcut")
+    op.add_argument("chat", nargs="?", default="")
+    op.set_defaults(fn=cmd_desktop)
+    draft = sub.add_parser("draft", help="Append to an editable desktop draft")
+    draft.add_argument("text", nargs="+")
+    draft.add_argument("--chat", default="")
+    draft.set_defaults(fn=cmd_desktop)
+    unread = sub.add_parser("unread", help="Read Telegram unread counts for a connected account")
+    unread.add_argument("--account")
+    unread.set_defaults(fn=cmd_desktop)
     for name in ("start", "stop", "restart", "reset"):
         sub.add_parser(name).set_defaults(fn=cmd_lifecycle)
     pv = sub.add_parser("provision")

@@ -149,6 +149,14 @@ class DashboardView(QFrame):
         dlg.resize(760, 540)
         lay = QVBoxLayout(dlg)
         editor = QPlainTextEdit(source)
+        from PySide6.QtWidgets import QComboBox
+
+        versions = QComboBox()
+        versions.setAccessibleName(tr("dashboard.versions"))
+        for version in [revision, *reversed(self.store.versions())]:
+            versions.addItem(tr("dashboard.version", n=version), version)
+        versions.activated.connect(lambda _: editor.setPlainText(self.store.source(versions.currentData())))
+        lay.addWidget(versions)
         lay.addWidget(editor)
         note = QLabel(wordWrap=True)
         note.setTextFormat(Qt.TextFormat.PlainText)

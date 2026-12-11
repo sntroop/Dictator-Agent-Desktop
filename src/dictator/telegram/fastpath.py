@@ -5,8 +5,8 @@ unread, the user's chats, and a message search (in one chat or everywhere). `fas
 contracts.FastPath hook for the turns pipeline: it runs the reads through the same Gate as the agent (so the policy
 and the hard rules apply) and returns {"reply", "direct": True, "note"} or None to let the agent answer.
 
-The learned phrasebook and the small-model router of upstream are not ported (they need the turns pipeline's model
-lane); only the instant regex intents are.
+With a fast model configured, short Telegram requests can also be classified by the fast lane. The phrasebook
+retains successful read shapes and text offsets for repeats.
 """
 
 from __future__ import annotations
@@ -537,11 +537,16 @@ async def fast_path(harness: Any, chat: str, text: str) -> dict[str, Any] | None
     if is_eval_chat(chat):
         return None
     it = intent(text)
-    if it is None:
-        return None
     gate = harness.components.get("telegram_gate")
     executor = getattr(harness, "telegram", None)
     if gate is None or executor is None or not executor.connected:
+        return None
+    book = harness.components.get("telegram_phrasebook")
+    llm = harness.components.get("llm")
+    learned = None
+    if it is None and book and llm and harness.config.fastModel and not chat.startswith("temp-"):
+        it, learned = await book.route(text, llm)
+    if it is None:
         return None
     ctx = ToolContext(chat=chat, session_key=f"telegram-chat-{chat}", said=text, source="chat")
 
@@ -560,4 +565,6 @@ async def fast_path(harness: Any, chat: str, text: str) -> dict[str, Any] | None
                 "note": "The user asked to read their Telegram and declined the request, so nothing was read.",
             }
         return None
+    if learned:
+        book.remember(learned)
     return {**out, "direct": True}

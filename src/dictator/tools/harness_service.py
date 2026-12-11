@@ -9,23 +9,31 @@ import re
 from typing import Any
 
 from ..contracts import ConfirmRequest, ToolContext
+from .desktop_chat import DesktopChatTools
 from .kit import Service, ToolFailure, bool_arg, caller_chat, int_arg, text_arg, tool
+from .mini_apps import MiniApps
 
 VM_SERVER_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 RESERVED_IDS = frozenset({"telegram", "mac", "secrets", "tasks", "widgets", "plugins", "macmcp", "harness", "memory",
-                          "web", "media", "gmail", "phone"})
+                          "web", "media", "gmail", "googlecalendar", "phone"})
 LOCKDOWN_REFUSAL = ("Lockdown is on in Dictator, so this stays off. Only the user can turn Lockdown off: "
                     "Settings → Agent computer → Lockdown.")
 WINDOWS = ("overview","plugins", "model", "telegram", "pc", "secrets", "memory", "activity")
 
 
-class HarnessService(Service):
+class HarnessService(DesktopChatTools, MiniApps, Service):
     name = "harness"
     timeout = 330
     instructions = ("Dictator itself: status, model, daily request limit, internet, command approvals, extra MCP "
                     "servers for you, and its windows. Loosening security or raising spend asks the user first.")
     unavailable = "harness settings are not available in this mode"
     TOOLS = [
+        *DesktopChatTools.DESKTOP_TOOLS,
+        *MiniApps.TOOLS_MINI,
+        tool("install_packages", "Add named apt or Python packages to the clean Docker image. The user reviews the "
+             "list. Existing conversations and running containers continue on their current image.",
+             {"apt": {"type": "array", "items": {"type": "string"}},
+              "pip": {"type": "array", "items": {"type": "string"}}}),
         tool("expand_history", "Call alone to restore a folded part of this conversation for the next model step.",
              {"ref": {"type": "string"}}, ["ref"]),
         tool("current_chat_project", "Look up earlier discussions in the current desktop project. Omit arguments "
@@ -57,6 +65,22 @@ class HarnessService(Service):
     async def _ask(self, title: str, text: str, ctx: ToolContext, kind: str = "loosen") -> bool:
         request = ConfirmRequest(kind=kind, title=title, text=text, allow_always=False, chat=caller_chat(self.h, ctx))
         return await self.h.approvals.approved(request)
+
+    async def t_install_packages(self, args, ctx):
+        from ..agent.toolbox import merge
+
+        runtime = self.h.components.get("runtime")
+        if getattr(runtime, "mode", "") != "docker":
+            raise ToolFailure("Select the Docker agent in Dictator to extend its clean image.")
+        if ctx.plan or ctx.source != "chat" or self.h.config.lockdown or not self.h.config.internet:
+            raise ToolFailure("Install packages from a normal chat with internet enabled.")
+        updates = merge({}, args)
+        if not any(updates.values()):
+            raise ToolFailure("Name at least one apt or pip package.")
+        details = "\n".join(kind + " · " + ", ".join(names) for kind, names in updates.items() if names)
+        if not await self._ask("Add packages to the clean Docker image?", details, ctx, kind="install-packages"):
+            raise ToolFailure("The user declined the package installation.")
+        return await runtime.add_packages(updates)
 
     async def t_expand_history(self, args: dict[str, Any], ctx: ToolContext) -> Any:
         ref = text_arg(args, "ref")

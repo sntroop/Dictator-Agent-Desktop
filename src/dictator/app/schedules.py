@@ -176,6 +176,15 @@ class SchedulesPage(QWidget):
         self.note = muted_label()
         bl.addWidget(self.note)
         lay.addWidget(box, 1)
+        background, rows = card(tr("tasks.finished"))
+        self.background_box = background
+        self.background = SettingsList(tr("tasks.finished"))
+        self.background.actionRequested.connect(self.task_menu)
+        rows.addWidget(self.background)
+        self.clear_tasks = QPushButton(tr("tasks.clear"))
+        self.clear_tasks.clicked.connect(self.clear_finished)
+        rows.addWidget(self.clear_tasks)
+        lay.addWidget(background)
         self._timer = QTimer(self, interval=5000)           # runs only while the page shows (showEvent)
         self._timer.timeout.connect(lambda: self.isVisible() and self.refresh())
         theme.on_change(self, lambda _c: self.refresh())
@@ -205,6 +214,16 @@ class SchedulesPage(QWidget):
         self._timer.stop()
 
     def refresh(self) -> None:
+        tasks = self.hub.tasks.all
+        self.background_box.setVisible(bool(tasks))
+        self.background.clear()
+        self.clear_tasks.setEnabled(any(t.status != "running" for t in tasks))
+        for task in reversed(tasks):
+            row = QTreeWidgetItem([task.title])
+            row.setData(0, Qt.ItemDataRole.UserRole, task.id)
+            describe(row, subtitle=(task.result or task.prompt)[:160], badge=task.status,
+                     tone="ok" if task.status == "finished" else "muted", glyph="list", trailing="more_horizontal")
+            self.background.addTopLevelItem(row)
         current = self.tree.currentItem()
         keep = current.data(0, Qt.ItemDataRole.UserRole) if current else None
         scroll = self.tree.verticalScrollBar().value()
@@ -235,6 +254,39 @@ class SchedulesPage(QWidget):
             self.note.setText(tr("sched.agent_off"))
         elif not self.note.property("sticky"):
             self.note.setText("")
+
+    def task_action(self, fn):
+        from .pages.common import run
+
+        async def on_harness_loop():
+            return fn()
+
+        def finished(result):
+            if isinstance(result, Exception):
+                QMessageBox.warning(self, tr("tasks.finished"), str(result))
+            self.refresh()
+        run(self.bridge, self, on_harness_loop(), finished)
+
+    def task_menu(self, row):
+        number = row.data(0, Qt.ItemDataRole.UserRole)
+        task = self.hub.tasks.store.find(number)
+        if not task:
+            return
+        menu = QMenu(self.background)
+        if self.main and task.chat:
+            menu.addAction(tr("sheet.chat"), lambda: self.main.open_library_chat(task.chat))
+        if task.status == "running":
+            menu.addAction(tr("btn.stop"), lambda: self.task_action(lambda: self.hub.tasks.stop(number)))
+        else:
+            menu.addAction(tr("tasks.retry"), lambda: self.task_action(lambda: self.hub.tasks.retry(number)))
+        menu.exec(self.background.viewport().mapToGlobal(self.background.visualItemRect(row).bottomLeft()))
+        menu.deleteLater()
+
+    def clear_finished(self):
+        from .window import confirm_box
+
+        if confirm_box(self, tr("tasks.clear_q"), tr("tasks.clear"), danger=True):
+            self.task_action(self.hub.tasks.clear_finished)
 
     def job_menu(self, row):
         job_id = row.data(0, Qt.ItemDataRole.UserRole)

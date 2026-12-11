@@ -209,6 +209,22 @@ class BackgroundTasks:
         self._settle(task, "stopped", None)
         return True
 
+    def retry(self, task_id):
+        task = self.store.find(task_id)
+        if not task or task.status == "running":
+            raise AutomationError("Choose a finished task.")
+        if task.agent is None:
+            return self.start(task.title, task.prompt, chat=task.chat)
+        return self.delegate(task.agent, task.prompt, title=task.title, wake=False, chat=task.chat, session_key="",
+                             caller=task.caller or "User")
+
+    def clear_finished(self):
+        with self.store.lock:
+            keep = [task for task in self.store.items if task.status == "running"]
+            if len(keep) != len(self.store.items):
+                self.store.items = keep
+                self.store.save()
+
     async def shutdown(self) -> None:
         tasks = list(self._tasks.values())
         for t in tasks:

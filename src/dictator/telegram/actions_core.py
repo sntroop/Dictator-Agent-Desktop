@@ -27,6 +27,7 @@ from .executor import (
     tl,
     tt,
 )
+from .message_filters import message_filter
 
 MAX_FILE = 40 * 1024 * 1024
 # Telegram's own upload caps: 4000 parts of 512 KB (2000 MB), twice that with Premium.
@@ -63,6 +64,8 @@ async def find_folder(x: X, ref: Any) -> Any:
     for f in items:
         if text.isdigit() and f.id == int(text):
             return f
+    if text.isdigit():
+        raise TelegramActionError(f"No Telegram folder with id {text}.")
     wanted = text.casefold()
     matches = [f for f in items if text_of(f.title).casefold() == wanted] or [
         f for f in items if wanted and wanted in text_of(f.title).casefold()
@@ -395,6 +398,27 @@ async def read_messages(x: X, p: P) -> Any:
         kwargs["offset_date"] = day + dt.timedelta(days=1) if (day.hour, day.minute) == (0, 0) else day
     if p.int("topic"):
         kwargs["reply_to"] = p.int("topic")
+    advanced = any(k in p for k in ("oldest", "since", "until", "types", "from", "forwarded", "forwarded_from", "audience"))
+    if advanced:
+        forward = bool(p.bool("oldest") or p.int("after"))
+        if forward:
+            kwargs["reverse"] = True
+        kwargs["limit"] = 500
+        matches = await message_filter(x, p)
+        scanned = await x.run(lambda: x.client.get_messages(entity, **kwargs))
+        found = []
+        last = None
+        for msg in scanned:
+            last = msg.id
+            if matches(msg):
+                found.append(message_json(msg, chat=entity))
+                if len(found) == limit:
+                    break
+        result = {"chat": chat_json(entity), "messages": found if forward else list(reversed(found))}
+        if last is not None and (len(found) == limit or len(scanned) == 500):
+            result["next_after" if forward else "next_before"] = last
+            result["scan_limit_reached"] = len(scanned) == 500 and last == scanned[-1].id
+        return result
     msgs = await x.run(lambda: x.client.get_messages(entity, **kwargs))
     dialogs = await x.resolver.dialogs()
     return {
@@ -451,24 +475,51 @@ async def search_messages(x: X, p: P) -> Any:
             raise TelegramActionError(f"type must be one of {', '.join(SEARCH_FILTERS)}")
         kwargs["filter"] = tt(SEARCH_FILTERS[kind])
     entity = await x.chat(p.get("chat")) if "chat" in p else None
-    if "from" in p:
+    advanced = any(k in p for k in ("since", "until", "types", "forwarded", "forwarded_from", "offset", "context"))
+    advanced = advanced or p.str("from") in ("me", "others")
+    if "from" in p and p.str("from") not in ("me", "others"):
         if entity is None:
             raise TelegramActionError("search_messages: 'from' needs a 'chat' too")
         kwargs["from_user"] = await x.chat(p.get("from"), what="sender")
     if p.int("topic") and entity is not None:
         kwargs["reply_to"] = p.int("topic")
-    if not query and not kind and "from" not in p:
+    if not query and not kind and "from" not in p and not (advanced and entity is not None):
         raise TelegramActionError("search_messages: give a query, a type or a sender")
+    if advanced and entity is None and not (query or kind):
+        raise TelegramActionError("A chat, search text or media type is required")
+    matches = await message_filter(x, p) if advanced else None
+    offset = p.int("offset", 0, lo=0, hi=1000) or 0
+    if advanced:
+        kwargs["limit"] = offset + 500
     msgs = await x.run(lambda: x.client.get_messages(entity, **kwargs))
     results = []
-    for m in msgs:
+    scanned = offset
+    for m in msgs[offset:]:
+        scanned += 1
         chat = entity or getattr(m, "chat", None)
-        if chat is not None and entity is None and not visible(x, chat):
+        if entity is None and (chat is None or not visible(x, chat)):
+            continue
+        if matches and not matches(m):
             continue
         item = message_json(m, chat=chat)
         item["chat"] = chat_json(chat) if chat is not None else {"id": peer_id(m.peer_id)}
         results.append(item)
-    return {"results": results, "query": query}
+        if len(results) == limit:
+            break
+    context = p.int("context", 0, lo=0, hi=5) or 0
+    if context:
+        for item in results[:3]:
+            target = entity or await x.chat(item["chat"]["id"])
+            mid = item["id"]
+            before = await x.run(lambda target=target, mid=mid: x.client.get_messages(target, limit=context, offset_id=mid))
+            after = await x.run(lambda target=target, mid=mid: x.client.get_messages(target, limit=context, min_id=mid, reverse=True))
+            item["context"] = [message_json(m, chat=target) for m in [*reversed(before), *after]]
+    result = {"results": results, "query": query}
+    if advanced:
+        result["more"] = scanned < 1000 and (scanned < len(msgs) or len(msgs) == kwargs["limit"])
+        if result["more"]:
+            result["next_offset"] = scanned
+    return result
 
 
 @action("list_topics")
@@ -576,7 +627,44 @@ async def send_message(x: X, p: P) -> Any:
     reply_to = p.int("reply_to") or p.int("topic")
     if reply_to:
         kwargs["reply_to"] = reply_to
-    when = p.date("schedule")
+    when = p.date("schedule_at") or p.date("schedule")
+    online, quote, effect = p.bool("when_online"), p.str("quote"), p.str("effect")
+    if (online or effect) and entity_kind(entity) != "user":
+        raise TelegramActionError("when_online and effects require a one-to-one chat with a person")
+    if online and when is not None:
+        raise TelegramActionError("Choose either when_online or a scheduled time")
+    if online:
+        when = 0x7FFFFFFE  # Telegram's schedule_date sentinel for delivery when the peer comes online.
+    if quote or effect:
+        from .actions_organize import random_id, sent_id
+
+        offset = None
+        if quote:
+            if not p.int("reply_to"):
+                raise TelegramActionError("quote requires reply_to")
+            parent = await x.message(entity, reply_to)
+            body = getattr(parent, "message", "") or ""
+            position = body.find(quote)
+            if position < 0:
+                raise TelegramActionError("The quote must be an exact part of the original message")
+            offset = len(body[:position].encode("utf-16-le")) // 2
+        effect_id = None
+        if effect:
+            effects = await x.call(tl("messages.GetAvailableEffectsRequest")(hash=0))
+            options = {e.emoticon.replace("\ufe0f", ""): e.id for e in effects.effects}
+            effect_id = options.get(effect.replace("\ufe0f", ""))
+            if effect_id is None:
+                raise TelegramActionError("Available message effects: " + ", ".join(options))
+        reply = (tt("InputReplyToMessage")(reply_to_msg_id=reply_to, top_msg_id=p.int("topic"),
+                                           quote_text=quote, quote_offset=offset) if reply_to else None)
+        request = tl("messages.SendMessageRequest")(peer=await x.input(entity), message=text, random_id=random_id(),
+                                                    reply_to=reply, silent=kwargs["silent"], effect=effect_id,
+                                                    schedule_date=when, no_webpage=not kwargs["link_preview"])
+        await x.write()
+        response = await x.call(request)
+        mid = sent_id(response)
+        return {"chat": chat_json(entity), **({"message_id": mid} if mid is not None else {}),
+                **({"scheduled": True} if when is not None else {})}
     if when is not None:
         kwargs["schedule"] = when
     await x.write()

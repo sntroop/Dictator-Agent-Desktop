@@ -69,17 +69,32 @@ class LayoutStore:
     def save(self, revision, html, avatars=None):
         validate_html(html)
         with self.lock:
-            current, _, saved = self.get()
+            current, previous, saved = self.get()
             if type(revision) is not int or revision != current:
                 raise ValueError("The dashboard was edited. Read the current revision and apply your edit to it.")
             saved.update(avatars or {})
             if len(saved) > 80:
                 raise ValueError("Too many cached dashboard avatars.")
-            data = {"revision": current + 1, "html": html, "avatars": saved}
+            history = [*self._data.get("history", []), {"revision": current, "html": previous}][-12:]
+            data = {"revision": current + 1, "html": html, "avatars": saved, "history": history}
             atomic_write_json(self.path, data)
             self._data = data
             self.changes += 1
             return current + 1
+
+    def versions(self):
+        with self.lock:
+            return [entry["revision"] for entry in self._data.get("history", [])]
+
+    def source(self, revision):
+        with self.lock:
+            current, html, _ = self.get()
+            if revision == current:
+                return html
+            for entry in self._data.get("history", []):
+                if entry["revision"] == revision:
+                    return entry["html"]
+        raise ValueError("This revision is no longer in the layout history.")
 
 
 class DashboardStore(LayoutStore):

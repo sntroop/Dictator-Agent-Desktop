@@ -57,5 +57,10 @@ class ChatCapture:
         wav = await asyncio.to_thread(self._take_audio)
         if not wav or self.cancelled.is_set():
             return ""
-        transcript = await self.service.transcriber.transcribe(wav)
+        if self.service.settings.engine == "tinyasr":
+            from .service import candidate_languages
+
+            transcript = await self.service.tinyasr.transcribe(wav, candidate_languages(self.service.settings))
+        else:
+            transcript = await self.service.transcriber.transcribe(wav)
         return transcript.text.strip()

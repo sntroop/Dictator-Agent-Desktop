@@ -38,6 +38,12 @@ READ_LIMIT = 20_000
 
 
 class GoogleAuth:
+    secret_name = SECRET
+    scopes = SCOPES
+    service_name = 'Gmail'
+    profile_url = f'{API}/profile'
+    email_field = 'emailAddress'
+
     def __init__(self, harness: Any, transport: httpx.AsyncBaseTransport | None = None):
         self.h = harness
         self._transport = transport
@@ -62,7 +68,7 @@ class GoogleAuth:
 
     def credentials(self) -> dict[str, Any] | None:
         try:
-            raw = self.h.secrets.get(SECRET)
+            raw = self.h.secrets.get(self.secret_name)
         except Exception:
             return None
         try:
@@ -75,15 +81,14 @@ class GoogleAuth:
         return bool(creds and creds.get("refreshToken"))
 
     def _save(self, creds: dict[str, Any]) -> None:
-        self.h.secrets.set(SECRET, json.dumps(creds))
+        self.h.secrets.set(self.secret_name, json.dumps(creds))
 
     async def access_token(self) -> str:
         async with self._lock:
             creds = self.credentials()
             client = self.client()
             if not creds or not client:
-                raise ToolFailure("Gmail isn't connected: the user signs in with Google in Dictator (or ask them to "
-                                  "connect it with plugins.connect gmail)")
+                raise ToolFailure(f"{self.service_name} isn't connected. Sign in with Google in Dictator.")
             if creds.get("accessToken") and creds.get("expiresAt", 0) - time.time() > 60:
                 return creds["accessToken"]
             async with httpx.AsyncClient(timeout=20, transport=self._transport) as http:
@@ -93,7 +98,7 @@ class GoogleAuth:
             body = response.json() if response.content else {}
             if response.status_code != 200 or "access_token" not in body:
                 if body.get("error") in ("invalid_grant", "invalid_client", "unauthorized_client"):
-                    self.h.secrets.delete(SECRET)
+                    self.h.secrets.delete(self.secret_name)
                 raise ToolFailure("Google refused the sign-in; the user needs to sign in with Google again")
             creds.update(accessToken=body["access_token"], expiresAt=time.time() + int(body.get("expires_in", 3600)))
             self._save(creds)
@@ -129,7 +134,7 @@ class GoogleAuth:
         port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
         redirect = f"http://127.0.0.1:{port}/callback"
         hint = (self.credentials() or {}).get("email")
-        params = {"client_id": client[0], "redirect_uri": redirect, "response_type": "code", "scope": " ".join(SCOPES),
+        params = {"client_id": client[0], "redirect_uri": redirect, "response_type": "code", "scope": " ".join(self.scopes),
                   "code_challenge": challenge, "code_challenge_method": "S256", "state": state,
                   "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true"}
         if hint:
@@ -147,14 +152,14 @@ class GoogleAuth:
             if response.status_code != 200 or "refresh_token" not in body:
                 raise ToolFailure("Google didn't complete the sign-in")
             granted = set(str(body.get("scope", "")).split())
-            missing = [s for s in SCOPES[2:] if s not in granted]
+            missing = [s for s in self.scopes[2:] if s not in granted]
             if missing:
-                raise ToolFailure("Gmail access wasn't granted; sign in again and allow every Gmail permission")
-            profile = await http.get(f"{API}/profile", headers={"Authorization": f"Bearer {body['access_token']}"})
-        email = profile.json().get("emailAddress", "") if profile.status_code == 200 else ""
+                raise ToolFailure(f"{self.service_name} access wasn't granted. Sign in again to connect.")
+            profile = await http.get(self.profile_url, headers={"Authorization": f"Bearer {body['access_token']}"})
+        email = profile.json().get(self.email_field, "") if profile.status_code == 200 else ""
         self._save({"email": email, "refreshToken": body["refresh_token"], "accessToken": body["access_token"],
                     "expiresAt": time.time() + int(body.get("expires_in", 3600)), "scopes": sorted(granted)})
-        self.h.log("gmail", "signed in")
+        self.h.log(self.service_name.lower(), "signed in")
         return email
 
     async def sign_out(self) -> None:
@@ -165,7 +170,7 @@ class GoogleAuth:
                     await http.post(REVOKE_URL, data={"token": creds["refreshToken"]})
             except httpx.HTTPError:
                 pass
-        self.h.secrets.delete(SECRET)
+        self.h.secrets.delete(self.secret_name)
 
 
 def _header(headers: list[dict[str, str]], name: str) -> str:

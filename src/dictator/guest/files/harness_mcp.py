@@ -367,6 +367,8 @@ def call_harness(action, arguments):
         write_secrets(str(payload.pop("env") or ""))
     if payload.get("ok"):
         result = payload.get("result")
+        if SERVICE == "media" and action == "analyze_video" and isinstance(result, dict) and result.get("preview"):
+            result["preview"] = save_download(result["preview"], "~/previews", suggest_vision=True)
         if SERVICE == "telegram" and action in ("download_media", "profile_photo", "screenshot") and isinstance(result, dict) and "data" in result:
             result = save_download(result)
         if ((SERVICE == "telegram" and action == "addon_preview") or (SERVICE == "widgets" and action == "preview_widget")) and isinstance(result, dict) and "data" in result:

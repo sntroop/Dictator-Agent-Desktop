@@ -74,7 +74,7 @@ async def _loop(harness: Any, rest: str, chat: str | None) -> dict[str, Any]:
     if command.note:
         a, b = command.note.split("|", 1)
         message += "\n" + tr("loop.rounded", a, b, harness=harness)
-    return _reply(message)
+    return {**_reply(message), "loop_id": loop.id}
 
 
 async def _goal(harness: Any, rest: str, chat: str | None) -> dict[str, Any]:

@@ -39,6 +39,7 @@ from .chatview import recolor, tool_button
 from .i18n import STRINGS, tr
 from .keys import has_model_key
 from .model_picker import ModelPicker
+from .motion import Switch
 from .window import card, muted_label, page_title, provider_rows
 
 CLAUDE_CODE = "claude-code"
@@ -271,6 +272,10 @@ class ModelPage(QWidget):
         self.note.setWordWrap(True)
         self.note.setObjectName("Muted")
         bl.addWidget(self.note)
+        self.websocket = Switch(tr("model.websocket"))
+        self.websocket.setChecked(self.h.config.chatGPTWebSocket)
+        self.websocket.toggled.connect(lambda on: self.h.config_store.set(chatGPTWebSocket=on))
+        bl.addWidget(self.websocket)
         row = QHBoxLayout()
         row.addStretch()
         self.use_api = QPushButton(tr("cc.use_api"))
@@ -426,6 +431,7 @@ class ModelPage(QWidget):
         self.form.setRowVisible(self.base, not cc)
         self.form.setRowVisible(self.key, not cc and pid != "chatgpt")
         self.chatgpt.setVisible(pid == "chatgpt")
+        self.websocket.setVisible(pid == "chatgpt")
         self.cc_notice.setVisible(cc)
         self.use_api.setVisible(cc)
         self.save_button.setText(tr("cc.save") if cc else tr("btn.save"))

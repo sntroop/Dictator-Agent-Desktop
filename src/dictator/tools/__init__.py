@@ -11,6 +11,7 @@ from typing import Any
 
 from .commands import handle_command
 from .gmail import GmailService, GoogleAuth
+from .google_calendar import CalendarAuth, CalendarService
 from .harness_service import HarnessService
 from .media import MediaService
 from .memory_service import MemoryService
@@ -19,6 +20,7 @@ from .plugins import PluginManager, PluginsService
 from .secrets_service import SecretRequests, SecretsService
 from .tasks_service import TasksService
 from .web import WebService
+from .widgets import WidgetsService
 
 __all__ = ["handle_command", "install"]
 
@@ -30,9 +32,12 @@ def install(harness: Any) -> dict[str, Any]:
     harness.components["secret_requests"] = requests
     harness.components["plugins"] = plugins
     harness.components["gmail_connector"] = google
+    calendar = CalendarAuth(harness)
+    harness.components["calendar_connector"] = calendar
     services = [MemoryService(harness), TasksService(harness), SecretsService(harness, requests), WebService(harness),
                 PluginsService(harness, plugins), HarnessService(harness), MediaService(harness),
-                GmailService(harness, google), PhoneService(harness)]
+                GmailService(harness, google), CalendarService(harness, calendar), PhoneService(harness),
+                WidgetsService(harness)]
     for service in services:
         harness.register_service(service)
     if handle_command not in harness.command_handlers:

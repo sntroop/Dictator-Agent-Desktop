@@ -102,6 +102,23 @@ class ChatHistory:
                     break
         self._store(chat).update(update)
 
+    def choose_card(self, chat, card_id, revision, choice):
+        from ..core.chat_cards import apply_card
+
+        result = None
+
+        def change(items):
+            nonlocal result
+            for msg in items:
+                card = msg.get("card")
+                if isinstance(card, dict) and card.get("id") == card_id:
+                    result = apply_card(card, choice) if card["revision"] == revision else card
+                    msg["card"] = result
+                    return
+            raise KeyError(card_id)
+        self._store(chat).update(change)
+        return result
+
     def clear(self, chat: str) -> None:
         self._store(chat).replace([])
 
@@ -187,6 +204,7 @@ class ChatHistory:
 
     def delete(self, chat: str) -> None:
         """Forget a chat entirely (its file goes too)."""
+        self.drafts.forget_outgoing(chat)
         self.rename(chat, "")
         self.drafts.save(chat, "", [])
         path = self.folder / f"{_safe(chat)}.json"

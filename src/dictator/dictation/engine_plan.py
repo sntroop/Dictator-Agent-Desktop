@@ -13,8 +13,8 @@ from dataclasses import dataclass, field
 from . import l10n
 from .text import clean
 
-ENGINE_KINDS = ("whisper", "external")
-ENGINE_CHOICES = ("automatic", "whisper", "external")
+ENGINE_KINDS = ("whisper", "external", "tinyasr")
+ENGINE_CHOICES = ("automatic", "whisper", "external", "tinyasr")
 
 
 def is_live(kind: str) -> bool:
@@ -61,6 +61,7 @@ _REASON_KEYS = {
     "No backup speech service is available.": "error.externalUnavailable",
     "This PC can't transcribe your language.": "error.noEngine",
     "The speech model is still loading.": "error.modelLoading",
+    "Install TinyASR in dictation settings.": "error.tinyNotInstalled",
     "The microphone stopped.": "error.microphoneStopped",
     "The microphone isn't available.": "error.microphoneUnavailable",
     "The microphone stopped working. Check that it's connected, then try again.": "error.microphoneFailed",
@@ -117,7 +118,10 @@ class EnginePlan:
 
     @staticmethod
     def choose(choice: str, *, whisper_ready: bool, whisper_reason: str | None = None,
-               external: bool = False, languages: tuple[str, ...] = ()) -> EnginePlan:
+               external: bool = False, languages: tuple[str, ...] = (), tinyasr_ready: bool = False) -> EnginePlan:
+        if choice == "tinyasr":
+            return EnginePlan(choice, "tinyasr", languages=languages) if tinyasr_ready else EnginePlan(
+                choice, unavailable_reason="Install TinyASR in dictation settings.", languages=languages)
         if choice == "whisper":
             if whisper_ready:
                 return EnginePlan(choice, "whisper", languages=languages)

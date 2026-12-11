@@ -5,7 +5,9 @@ open them. Limits as upstream: at most 10 files and 40 MB per message.
 """
 from __future__ import annotations
 
+import base64
 import json
+import mimetypes
 import secrets
 import threading
 import time
@@ -22,13 +24,28 @@ class UploadLimit(Exception):
     pass
 
 
+def decode_attachment(payload: dict) -> dict:
+    encoded = payload.get("data")
+    if not isinstance(encoded, str) or len(encoded) > 4 * ((MAX_BYTES + 2) // 3):
+        raise ValueError("Provide a base64 file up to 40 MB.")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except ValueError as exc:
+        raise ValueError("Invalid attachment data.") from exc
+    if len(data) > MAX_BYTES:
+        raise ValueError("The attachment is larger than 40 MB.")
+    name = str(payload.get("name") or "file").replace("\\", "/").rsplit("/", 1)[-1] or "file"
+    mime = payload.get("mime") or mimetypes.guess_type(name)[0] or "application/octet-stream"
+    return {"name": name, "mime_type": mime, "data": data, "size": len(data)}
+
+
 class FileUploadStore:
     def __init__(self, folder: Path):
         self.folder = folder
         self._lock = threading.Lock()
         self._items: dict[str, Upload] = {}
 
-    def add(self, name: str, mime: str, data: bytes) -> Upload:
+    def add(self, name: str, mime: str, data: bytes, *, memory_only=False) -> Upload:
         if len(data) > MAX_BYTES:
             raise UploadLimit(f"{name} is larger than 40 MB")
         uid = "up_" + secrets.token_hex(8)
@@ -36,6 +53,8 @@ class FileUploadStore:
                     created=time.time())
         with self._lock:
             self._items[uid] = up
+            if memory_only:
+                return up
             self.folder.mkdir(parents=True, exist_ok=True)
             (self.folder / f"{uid}.bin").write_bytes(data)
             (self.folder / f"{uid}.json").write_text(json.dumps({"name": up.name, "mime": up.mime,
@@ -43,13 +62,19 @@ class FileUploadStore:
         self.sweep()
         return up
 
-    def add_many(self, files: list[dict]) -> list[Upload]:
+    def add_many(self, files: list[dict], *, memory_only=False) -> list[Upload]:
         if len(files) > MAX_FILES:
             raise UploadLimit("at most 10 files per message")
         total = sum(len(f["data"]) for f in files)
         if total > MAX_BYTES:
             raise UploadLimit("at most 40 MB of files per message")
-        return [self.add(f.get("name", "file"), f.get("mime_type") or f.get("mime", ""), f["data"]) for f in files]
+        return [self.add(f.get("name", "file"), f.get("mime_type") or f.get("mime", ""), f["data"],
+                         memory_only=memory_only) for f in files]
+
+    def forget_memory(self, ids):
+        with self._lock:
+            for uid in ids:
+                self._items.pop(uid, None)
 
     def get(self, upload_id: str) -> Upload | None:
         if not upload_id.startswith("up_") or not upload_id[3:].isalnum():

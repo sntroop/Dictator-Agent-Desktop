@@ -30,7 +30,9 @@ telegram = [
 dictation = [
     "numpy>=1.26",
     "sounddevice>=0.5",
+    "PyAudioWPatch>=0.2.12.7; sys_platform == 'win32'",
     "faster-whisper>=1.0",
+    "wasmtime>=31",
     "pycaw>=20240210; sys_platform == 'win32'",
     "comtypes>=1.4; sys_platform == 'win32'",
     "soxr>=0.3",
@@ -43,7 +45,13 @@ cuda = [
     "nvidia-cublas-cu12>=12.4,<12.9.3; sys_platform == 'win32'",   # 12.9.3 ships no Windows wheel
     "nvidia-cudnn-cu12>=9,<10; sys_platform == 'win32'",
 ]
-ui = ["PySide6>=6.7"]
+ui = [
+    "PySide6>=6.7",
+    "winrt-Windows.ApplicationModel.DataTransfer.Interop>=2.3; sys_platform == 'win32'",
+    "winrt-Windows.ApplicationModel.DataTransfer>=2.3; sys_platform == 'win32'",
+    "winrt-Windows.Storage>=2.3; sys_platform == 'win32'",
+]
+media = ["av>=12", "pillow>=10"]
 winctl = [
     "uiautomation>=2.0.20; sys_platform == 'win32'",
     "pycaw>=20240210; sys_platform == 'win32'",
@@ -69,7 +77,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
 ]
-all = ["dictator-win[telegram,dictation,ui,winctl,memory,proxy,bot]"]
+all = ["dictator-win[telegram,dictation,ui,winctl,memory,media,proxy,bot]"]
 
 [project.scripts]
 dictator = "dictator.cli.dictator_tool:main"

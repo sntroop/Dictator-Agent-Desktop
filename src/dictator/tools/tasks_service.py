@@ -126,7 +126,8 @@ class TasksService(Service):
                  "name": {"type": "string"}, "value": {"type": "string"}, "category": {"type": "string"},
                  "source": {"type": "string"}}, "required": ["name", "value"]}}}, ["rows"]),
         tool("get_monitor_dashboard", "Read the editable HTML, revision, template guide and current observations "
-             "for the selected desktop surface. Read and save the same surface.", {"surface": MONITOR_SURFACE}),
+             "for the selected desktop surface. To restore an earlier design, read its version and save that HTML "
+             "using the current revision.", {"surface": MONITOR_SURFACE, "version": {"type": "integer"}}),
         tool("save_monitor_dashboard", "Create or edit the live HTML/CSS monitor dashboard in the Dictator window. "
              "Keep data live with the bindings from get_monitor_dashboard. Return to the same view for later edits.",
              {"surface": MONITOR_SURFACE, "revision": {"type": "integer", "description": "Revision for this surface."},
@@ -367,14 +368,18 @@ class TasksService(Service):
         if ctx.source != "chat":
             raise ToolFailure("Open the dashboard from an owner chat.")
         surface = args.get("surface", "dashboard")
-        revision, html, _ = self.hub.dashboard.layout(surface).get()
+        layout = self.hub.dashboard.layout(surface)
+        revision, html, _ = layout.get()
+        if "version" in args:
+            html = layout.source(args["version"])
         data = monitor_payload(self.h, surface=surface)
         # The desktop receives the complete feed. Send only a recent sample per monitor to the designer.
         for item in data["monitors"]:
             item["rows"] = item["rows"][:8]
             item["menus"] = item["menus"][:2]
             item["events"] = item["events"][:4]
-        return {"surface": surface, "revision": revision, "html": html, "guide": GUIDE, "data": data}
+        return {"surface": surface, "revision": revision, "versions": layout.versions(),
+                "source_version": args.get("version", revision), "html": html, "guide": GUIDE, "data": data}
 
     async def t_save_monitor_dashboard(self, args: dict[str, Any], ctx: ToolContext) -> Any:
         if ctx.source != "chat" or ctx.plan:

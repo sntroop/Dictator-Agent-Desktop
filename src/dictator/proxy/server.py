@@ -929,6 +929,8 @@ class ProxyServer:
         config = self.harness.config
         options = {k: v for k, v in (("verbosity", config.verbosity), ("service_tier", config.serviceTier)) if v}
         start, write, response = await self._streamer(request)
+        if config.chatGPTWebSocket:
+            options["websocket"] = True
         reply = await self.chatgpt_forwarder.complete(chat, options, start, write, lambda: self._peer_closed(request))
         streamed = response()
         if streamed is not None:

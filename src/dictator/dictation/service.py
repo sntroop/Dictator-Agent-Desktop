@@ -32,6 +32,7 @@ from .session import SessionMachine, SessionOptions, SessionOutcome
 from .settings import DictationSettings, SettingsDelta
 from .shortcut import MODIFIER_KEYS, flags_for_keys
 from .text import shown_text
+from .tinyasr import TinyASR
 from .whisper_engine import WhisperConfig, WhisperTranscriber, WhisperWorker, default_download_root
 
 PREVIEW_WINDOW = 20 * 16_000            # previews re-transcribe at most the last 20 s
@@ -127,6 +128,7 @@ class DictationService:
         self._status_listeners: list[Callable[[DictationStatus], None]] = []
         self.hud: Any = None
         self.model = IndicatorModel()
+        self.tinyasr = TinyASR(self.cache_dir)
         self.worker = WhisperWorker(self._whisper_config(), log=self.log)
         self.worker.on_status(lambda _s: self._refresh_plan())
         self.transcriber = WhisperTranscriber(self.worker, lambda: candidate_languages(self.settings))
@@ -184,7 +186,8 @@ class DictationService:
             from .silencer import Silencer
             self._silencer = Silencer(self.state_dir / "dictation-silenced.json", self.log)
             self._silencer.recover()
-        self.worker.start()
+        if s.engine != "tinyasr":
+            self.worker.start()
         self._build_driver()
         if sys.platform == "win32":
             self._start_windows()
@@ -483,6 +486,26 @@ class DictationService:
     # ------------------------------------------------------------------ session deps
     def _make_recognizer(self, kind: str, id: int) -> Recognizer | None:
         languages = list(self._languages)
+        if kind == "tinyasr":
+            if not self.tinyasr.ready:
+                return None
+
+            def tiny_run(clip):
+                out = Future()
+
+                def done(future):
+                    try:
+                        transcript = future.result()
+                    except Exception as exc:  # noqa: BLE001 - report decode errors to the session driver
+                        out.set_result(failure(failed(str(exc))))
+                        return
+                    recognizer.detected_language = transcript.language
+                    self._clean_then(transcript.text, out)
+
+                self.tinyasr.submit(clip, languages).add_done_callback(done)
+                return out
+            recognizer = BufferedRecognizer("tinyasr", tiny_run)
+            return recognizer
         if kind == "whisper":
             if not self.worker.usable and self.worker.status.state != "stopped":
                 return None
@@ -543,7 +566,23 @@ class DictationService:
         future.add_done_callback(lambda f: out.set_result(success(f.result() if not f.exception() else text)))
 
     def _preview(self, id: int, samples: np.ndarray) -> Future[TranscriptUpdate] | None:
-        if not self._settings.live_preview or not self.worker.ready:
+        if not self._settings.live_preview:
+            return None
+        if self._settings.engine == "tinyasr":
+            if not self.tinyasr.ready:
+                return None
+            out = Future()
+
+            def tiny_done(future):
+                try:
+                    reply = future.result()
+                    out.set_result(TranscriptUpdate(volatile=reply.text, language=reply.language))
+                except Exception:  # noqa: BLE001 - previews are best effort
+                    out.set_result(None)
+
+            self.tinyasr.submit(samples[-PREVIEW_WINDOW:], list(self._languages)).add_done_callback(tiny_done)
+            return out
+        if not self.worker.ready:
             return None
         languages = list(self._languages)
         inner = self.worker.submit(audio=samples[-PREVIEW_WINDOW:], languages=languages, preview=True)
@@ -616,6 +655,8 @@ class DictationService:
         self.status.last_outcome = kind
         if kind in ("pasted", "typed", "copied") and self._paster is not None:
             self.status.last_text = self._paster.last_text
+            if kind in ("pasted", "typed") and self._settings.word_flight and self.hud is not None:
+                self.hud.fly_words(self.status.last_text)
             if lang and lang != self._settings.last_detected_language:
                 with self._settings_lock:
                     self._settings = replace(self._settings, last_detected_language=lang)
@@ -680,11 +721,12 @@ class DictationService:
         if w.state == "failed":
             reason = w.error or EnginePlan.WHISPER_UNAVAILABLE
         plan = EnginePlan.choose(s.engine, whisper_ready=ready, whisper_reason=reason,
-                                 external=bool(self._external_transcribers()), languages=tuple(self._languages))
+                                 external=bool(self._external_transcribers()), languages=tuple(self._languages),
+                                 tinyasr_ready=s.engine == "tinyasr" and self.tinyasr.ready)
         if self.driver is not None:
             self.driver.set_plan(plan)
         self.status.engine = plan.primary or ""
-        self.status.model, self.status.device = w.model, w.device
+        self.status.model, self.status.device = ("en-ru-uk", "cpu") if s.engine == "tinyasr" else (w.model, w.device)
         self.status.languages = list(self._languages)
         self._set_status()
 
@@ -699,6 +741,8 @@ class DictationService:
             if self.gesture is not None:
                 self._command(lambda: (self.gesture.apply(new.gesture_configuration), self._update_policy()))
         if delta.engine:
+            if old.engine == "tinyasr" and new.engine != old.engine and self._started:
+                self.worker.start()
             if (old.whisper_model, old.whisper_device) != (new.whisper_model, new.whisper_device):
                 if self._started or self.worker.status.state != "stopped":
                     self.worker.restart(self._whisper_config())
@@ -723,7 +767,9 @@ class DictationService:
                 state = "off"
             elif self.status.state in ("hookFailed", "needsMicrophone") and self._hook is None:
                 state = self.status.state
-            elif self.worker.status.state == "failed" and not self._external_transcribers():
+            elif s.engine == "tinyasr" and not self.tinyasr.ready:
+                state = "needsEngine"
+            elif s.engine != "tinyasr" and self.worker.status.state == "failed" and not self._external_transcribers():
                 state = "needsEngine"
             elif self.model.recording:
                 state = "listening"
@@ -732,8 +778,10 @@ class DictationService:
             else:
                 state = "ready"
         self.status.state = state
+        if state == "needsEngine" and s.engine == "tinyasr":
+            detail = detail or l10n.tr("error.tinyNotInstalled")
         self.status.detail = detail or (self.worker.status.error if state == "needsEngine" else "")
-        self.status.line = status_line(state, s, self.worker.status.state)
+        self.status.line = status_line(state, s, "ready" if s.engine == "tinyasr" else self.worker.status.state)
         for fn in list(self._status_listeners):
             try:
                 fn(self.status)

@@ -13,12 +13,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import secrets
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
+from ..contracts import TelegramActionError, ToolContext
 from ..core.harness import Harness
 from ..core.jsonstore import atomic_write_bytes, atomic_write_json
 
@@ -76,6 +78,7 @@ class ClientAPI:
         r.add_post("/v1/cancel", self.cancel)
         r.add_post("/v1/reset", self.reset)
         r.add_post("/v1/command", self.command)
+        r.add_post("/v1/desktop/{action}", self.desktop_intent)
         r.add_get("/v1/history", self.history)
         r.add_post("/v1/transcribe", self.transcribe)
         r.add_post("/v1/agent/{action}", self.agent_action)
@@ -192,6 +195,32 @@ class ClientAPI:
         if not self.h.turns:
             return web.json_response({"handled": False})
         return web.json_response(await self.h.turns.command(str(body.get("text", "")), body.get("chat")))
+
+    async def desktop_intent(self, request: web.Request) -> web.Response:
+        action = request.match_info["action"]
+        body = await self._json(request)
+        if action == "unread":
+            gate = self.h.components.get("telegram_gate")
+            if gate is None:
+                return web.json_response({"error": "Telegram is unavailable"}, status=503)
+            params = {"account_id": body["account"]} if body.get("account") else {}
+            try:
+                result = await gate.run("unread_count", params, ctx=ToolContext(chat="local-shortcuts", said="unread count"))
+            except TelegramActionError as e:
+                return web.json_response({"error": str(e)}, status=409)
+            return web.json_response(result)
+        if action not in {"open", "draft"}:
+            raise web.HTTPNotFound()
+        chat = body.get("chat", "")
+        text = body.get("text", "")
+        if not isinstance(chat, str) or chat and not re.fullmatch(r"local-[A-Za-z0-9_-]{1,96}", chat):
+            return web.json_response({"error": "Specify a Dictator desktop chat ID or omit chat"}, status=400)
+        if not isinstance(text, str) or len(text) > 32000 or action == "draft" and not text.strip():
+            return web.json_response({"error": "Supply draft text of up to 32000 characters"}, status=400)
+        handler = self.h.components.get("desktop_intent")
+        if not handler:
+            return web.json_response({"error": "Open the Dictator desktop app first"}, status=503)
+        return web.json_response(await handler(action, chat, text))
 
     async def history(self, request: web.Request) -> web.Response:
         hist = self.h.components.get("history")

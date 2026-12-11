@@ -425,6 +425,8 @@ class Gate:
             raise TelegramActionError(decision.reason)
 
         try:
+            from .agent_access import restrict
+            await restrict(self.harness, self.executor, ctx, account, tool, params)
             if action == "open_in_app" and isinstance(params.get("link"), str):
                 params["link"] = checked_link(params["link"])  # the approval shows the very link that opens
             local, nested = await self._local_files(action, params)
@@ -746,6 +748,8 @@ class Gate:
             text="\n".join(lines),
             action_label=tool.title(lang), facts=tuple(facts), source=(ctx.source if ctx else "") or "unknown",
             details=tuple(details), notices=tuple(notices),
+            peer_context=(str(account), str(resolved["id"]), str(resolved.get("title") or resolved["id"]))
+            if account and resolved and str(resolved.get("id", "")).lstrip("-").isdigit() else None,
             key=approval_key(action, params, resolved, files, account),
             allow_always=not destructive,
             remote_ok=action in REMOTE_ACTIONS,

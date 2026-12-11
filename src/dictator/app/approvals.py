@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QMainWindow, QScrollArea, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QMainWindow, QPushButton, QScrollArea, QVBoxLayout
 
 from ..contracts import ConfirmRequest, ConfirmResult
 from .bridge import Bridge
@@ -100,6 +100,19 @@ class UiDesk:
     async def ask(self, request: ConfirmRequest) -> ConfirmResult | None:
         def show(reply) -> None:
             dlg = ApprovalSheet(self.window.centralWidget(), request)
+            go = None
+            if request.peer_context and hasattr(self.window, "open_peer_assistant"):
+                account, peer, title = request.peer_context
+                go = lambda: self.window.open_peer_assistant(account, {"id": peer, "title": title})
+                caption = tr("sheet.go_chat", title=title[:64])
+            elif request.chat and request.chat in getattr(self.window, "holders", {}):
+                go = lambda: self.window.open_library_chat(request.chat)
+                caption = tr("sheet.go_chat", title=self.window.display_chat_name(
+                    request.chat, self.window._messages(request.chat))[:64])
+            if go is not None:
+                origin = QPushButton(caption)
+                origin.clicked.connect(go)
+                dlg.body.insertWidget(0, origin)
             self._open[request.id] = dlg
 
             def finished(code: int) -> None:

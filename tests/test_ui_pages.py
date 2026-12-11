@@ -1326,6 +1326,131 @@ def test_sidebar_routes_and_search_return_to_open_chat(harness, bridge, qapp):
     qapp.processEvents()
 
 
+async def test_desktop_tool_file_review_and_call_sheet(harness, bridge, qapp):
+    import base64
+
+    from PySide6.QtWidgets import QPushButton
+
+    from dictator.api.turns import install
+    from dictator.app.call_notes import CallNotebook
+    from dictator.app.message_card import MessageCard
+    from dictator.app.window import MainWindow
+    from dictator.contracts import ToolContext
+
+    turns = install(harness, None)
+    win = MainWindow(harness, bridge)
+    win.show()
+    page = win.chat
+    ctx = ToolContext(chat=page.chat, session_key="sample")
+    turns.desktop_project_turns["sample"] = (page.chat, None)
+    service = harness.tool_services["widgets"]
+    data = {"name": "guide.txt", "data": base64.b64encode(b"hello").decode(), "caption": "Guide"}
+    assert (await service.call("send_file", data, ctx)).ok
+    files = turns.history.messages(page.chat)[-1]["attachments"]
+    assert turns.uploads.get(files[0]["id"]).data == b"hello"
+    assert not (await service.call("send_file", data, ToolContext(chat="local-else", session_key="sample"))).ok
+    assert (await service.call("show_table", {"rows": [[0, True], [7, ""]]}, ctx)).ok
+    assert (await service.call("show_review", {"text": "draft", "to": "Alice"}, ctx)).ok
+    qapp.processEvents()
+    review = next(c for c in page.findChildren(MessageCard) if c.card["kind"] == "review")
+    review.findChildren(QPushButton)[1].click()
+    assert "draft" in page.input.toPlainText() and "Alice" in page.input.toPlainText()
+    win.open_call_notes(page)
+    sheet = win.findChild(CallNotebook)
+    assert sheet.isVisible() and not sheet.recording and not sheet.store.list(page.chat)
+    sheet.reject()
+    assert sheet.stop_signal.is_set()
+    from dictator.app.card_library import CardLibrarySheet
+
+    win.open_card_library(page)
+    cards = win.findChild(CardLibrarySheet)
+    cards.name.setText("sample-counter")
+    cards.save()
+    cards.preview()
+    preview = next(c for c in cards.findChildren(MessageCard) if c.card["kind"] == "interactive")
+    preview.findChild(QPushButton).click()
+    assert preview.card["values"]["score"] == 1
+    assert harness.card_library.get("sample-counter")["version"] == 1
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_group_editor_shortcuts_and_temporary_chat(harness, bridge, qapp):
+    from PySide6.QtCore import Qt
+
+    from dictator.app.group_editor import GroupEditor
+    from dictator.app.window import MainWindow
+
+    win = MainWindow(harness, bridge)
+    win.show()
+    hub = win.agent_hub
+    first = hub.agents.create("Reader", "Read the brief.")
+    second = hub.agents.create("Editor", "Edit the text.")
+    editor = GroupEditor(win, hub.agents.visible(), {"name": "Desk", "members": [second.id, first.id]})
+    assert editor.save.isEnabled() and editor.values()["members"] == [second.id, first.id]
+    editor.summary.setCheckState(Qt.CheckState.Checked)
+    group = hub.groups.create(**editor.values())
+    win.open_library_chat(group.chat_key)
+    assert win.chat.source == "group" and win.chat.top.title.full_text() == "Desk"
+    win.new_chat()
+    original = win.chat.chat
+    shortcut = harness.shortcuts.save("Review", "Read {{name}} and {{name}}", original, True)
+    win.chat.shortcut_bar.refresh()
+    assert win.chat.shortcut_bar.isVisible()
+    win.chat.view.quote.emit("first\nsecond")
+    assert win.chat.input.toPlainText() == "> first\n> second\n\n"
+    assert harness.shortcuts.expand(shortcut["prompt"], {"name": "sample"}) == "Read sample and sample"
+    win.new_temporary_chat()
+    temporary = win.chat.chat
+    assert win.chat.drafts is None and harness.shortcuts.visible(temporary) == []
+    win.chat.input.setPlainText("private draft")
+    win.open_library_chat(original)
+    _wait(qapp, lambda: temporary not in win.holders)
+    assert win.chat.input.toPlainText() == "> first\n> second\n\n"
+    assert not win.history.messages(temporary) and temporary not in win.history.drafts.chats()
+    win.toggle_floating()
+    assert win.side.isHidden() and win.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
+    win.toggle_floating()
+    assert not win.side.isHidden()
+    editor.deleteLater()
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_contextual_specialists_and_prompt_shortcuts(harness, bridge, qapp):
+    from PySide6.QtWidgets import QMenu
+
+    from dictator.app.i18n import tr
+    from dictator.app.window import MainWindow
+
+    win = MainWindow(harness, bridge)
+    win.new_chat()
+    page = win.chat
+    agent = win.agent_hub.agents.create("Blender", "Render images and models.")
+    win.agent_hub.agents.create("Calendar", "Plan meetings.")
+    prompt = "Render this in Blender please"
+    messages = [{"role": "user", "text": prompt}] * 2
+    page.messages = messages
+    win._saved[page.chat] = messages
+    menu = QMenu(win)
+    win.fill_chat_profile(page.chat, menu)
+    matching = next(action.menu() for action in menu.actions() if action.text() == tr("workspace.suggested_agents"))
+    assert [a.text() for a in matching.actions()] == ["Blender"]
+    matching.actions()[0].trigger()
+    assert harness.chat_profiles.get(page.chat)["agent"] == agent.id
+    assert harness.shortcuts.suggestions(page.chat, messages) == [prompt]
+    harness.shortcuts.save("Saved", prompt, page.chat)
+    assert harness.shortcuts.suggestions(page.chat, messages) == []
+    harness.shortcuts.save("Translate this", "Translate: {{message}}", page.chat)
+    message_menu = QMenu(win)
+    page.shortcut_bar.add_message_actions(message_menu, "selected passage")
+    message_menu.actions()[0].menu().actions()[0].trigger()
+    assert page.input.toPlainText() == "Translate: selected passage"
+    assert len(page.messages) == 2
+    win.deleteLater()
+    qapp.processEvents()
+
+
 def test_settings_holds_every_section_and_goes_back(harness, bridge, qapp):
     from dictator.app.window import MainWindow
 
@@ -1335,7 +1460,7 @@ def test_settings_holds_every_section_and_goes_back(harness, bridge, qapp):
     assert win.settings.currentWidget() is win.settings.home
     assert win.nav.currentRow() == -1                           # no chat row looks selected meanwhile
     assert set(win.settings.shells) == {"model", "agent", "memory", "secrets", "telegram", "bot", "dictation",
-                                        "windows", "skills", "about"}
+                                        "windows", "skills", "about", "calendar", "phone"}
     win.settings.home_page.rows["agent"].clicked.emit()
     assert win.settings.currentWidget() is win.settings.shells["agent"]
     win.settings.shells["agent"].top.back.click()
@@ -1840,3 +1965,24 @@ def test_unsent_desktop_draft_restores_caption_and_attachment(tmp_path, harness,
         window.hide()
         window.deleteLater()
     qapp.processEvents()
+
+
+def test_animated_agent_sticker_survives_reopen(qapp, harness, tmp_path):
+    Image = pytest.importorskip("PIL.Image")
+
+    from dictator.app.agent_sticker import install, resource
+    from dictator.app.window import Avatar
+
+    path = tmp_path / "wave.gif"
+    Image.new("RGB", (24, 24), "red").save(path, save_all=True,
+        append_images=[Image.new("RGB", (24, 24), "blue")], duration=200, loop=0)
+    install(harness, "agent:7", path)
+    avatar = Avatar("blue")
+    avatar.set_sticker(resource(harness, "agent:7"))
+    assert avatar.movie is not None and avatar.movie.frameCount() == 2
+    assert avatar.movie.jumpToFrame(1) and not avatar.movie.currentPixmap().isNull()
+    harness.chat_profiles.show_in_account("agent:7", "1", True)
+    harness.chat_profiles.forget("agent:7")
+    assert not resource(harness, "agent:7") and not harness.chat_profiles.listed("1")
+    avatar.set_sticker("")
+    avatar.deleteLater()

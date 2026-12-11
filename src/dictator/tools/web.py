@@ -203,6 +203,10 @@ class WebService(Service):
               "links": {"type": "boolean", "description": "Also list the page's links."}}, ["url"]),
         tool("web_download", "Download a file from a public URL into ~/downloads (up to 40 MB).",
              {"url": {"type": "string"}}, ["url"]),
+        tool("generate_image", "Generate a PNG or edit supplied images with the configured OpenAI-compatible Images API. "
+             "The guest receives a saved image path.", {"prompt": {"type": "string"}, "model": {"type": "string"},
+             "images": {"type": "array", "items": {"type": "string"}}, "size": {"type": "string",
+             "enum": ["1024x1024", "1536x1024", "1024x1536", "auto"]}}, ["prompt"]),
     ]
 
     def __init__(self, harness: Any, transport: httpx.AsyncBaseTransport | None = None):
@@ -215,6 +219,57 @@ class WebService(Service):
     def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
         return httpx.AsyncClient(timeout=timeout, transport=self._transport, follow_redirects=False,
                                  headers={"User-Agent": USER_AGENT, "Accept-Language": "en,ru;q=0.8,uz;q=0.6"})
+
+    async def t_generate_image(self, args, ctx):
+        from ..contracts import ConfirmRequest
+        from .kit import caller_chat
+
+        if ctx.plan or ctx.source != "chat":
+            raise ToolFailure("Generate images from an owner chat outside plan mode.")
+        proxy = self.h.components.get("proxy")
+        if not proxy or not self.h.config.internet:
+            raise ToolFailure("Connect an Images API provider and enable network access in Dictator.")
+        provider = proxy.provider()
+        if provider.id != "openai" and not provider.is_custom:
+            raise ToolFailure("Choose OpenAI or a custom provider that supports the OpenAI Images API.")
+        prompt = text_arg(args, "prompt")
+        if not prompt or len(prompt) > 32_000:
+            raise ToolFailure("Supply an image prompt of up to 32,000 characters.")
+        model = text_arg(args, "model") or "gpt-image-1"
+        size = text_arg(args, "size") or "auto"
+        if size not in {"1024x1024", "1536x1024", "1024x1536", "auto"}:
+            raise ToolFailure("Unsupported image size.")
+        inputs = args.get("image_data") or []
+        if not isinstance(inputs, list) or len(inputs) > 4:
+            raise ToolFailure("Supply up to four images.")
+        files = []
+        total = 0
+        for item in inputs:
+            picture = base64.b64decode(item["data"], validate=True)
+            total += len(picture)
+            if total > DOWNLOAD_LIMIT:
+                raise ToolFailure("The input images exceed 40 MB.")
+            files.append(("image[]", (str(item.get("name") or "image.png"), picture, item.get("mime_type") or "image/png")))
+        request = ConfirmRequest(kind="generate-image", title="Generate image", chat=caller_chat(self.h, ctx),
+                                 text=f"{provider.title} · {model} · {size}\n{len(files)} input images\n\n{prompt}",
+                                 allow_always=False)
+        if not await self.h.approvals.approved(request):
+            raise ToolFailure("Image generation was declined.")
+        fields = {"model": model, "prompt": prompt, "size": size}
+        path = "/images/edits" if files else "/images/generations"
+        async with self._client(timeout=160) as client:
+            response = await client.post(provider.base_url.rstrip("/") + path, headers=provider.headers(proxy.key_for(provider)),
+                                         **({"data": fields, "files": files} if files else {"json": fields}))
+        if response.status_code >= 300:
+            raise ToolFailure(f"The configured Images API returned HTTP {response.status_code}.")
+        items = response.json().get("data") or []
+        if not items or not items[0].get("b64_json"):
+            raise ToolFailure("The Images API must return a base64 image.")
+        data = base64.b64decode(items[0]["b64_json"], validate=True)
+        if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > DOWNLOAD_LIMIT:
+            raise ToolFailure("The provider returned an unsupported image.")
+        return {"name": "dictator-" + nonce() + ".png", "mime_type": "image/png", "bytes": len(data),
+                "data": items[0]["b64_json"]}
 
     # --- search ---
     async def search(self, query: str, limit: int, region: str = "") -> list[dict[str, str]]:

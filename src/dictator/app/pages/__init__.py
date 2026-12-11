@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import bot, dictation, memory, packs, telegram, windows
+from . import bot, calendar, dictation, memory, packs, phone, telegram, windows
 
 FACTORIES = {
+    "ui.calendar": calendar.CalendarPage,
+    "ui.phone": phone.PhonePage,
     "ui.telegram": telegram.build,
     "ui.bot": bot.build,
     "ui.dictation": dictation.build,

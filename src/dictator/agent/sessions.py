@@ -32,7 +32,7 @@ def chat_session_key(chat: str, agent: str | None = None) -> str:
 
 def one_shot(key: str) -> bool:
     """A key for a single detached run: its session is never continued, so it isn't worth a line on disk."""
-    return bool(ONE_SHOT.search(key))
+    return bool(ONE_SHOT.search(key) or re.fullmatch(r"telegram-chat-temp-[a-f0-9]{32}", key))
 
 
 def _pruned(sessions: dict[str, str]) -> bool:

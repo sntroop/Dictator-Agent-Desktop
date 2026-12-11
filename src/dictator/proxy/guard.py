@@ -55,8 +55,11 @@ OUTSIDE_TOOLS = {"web": {"web_search", "web_fetch", "web_download"},
                  "media": {"analyze_image", "analyze_video", "transcribe_audio"},
                  "tasks": {"ask_agent", "ask_agents", "list_background_tasks", "mission_get"}}
 PRIVATE_OUTSIDE_TOOLS = {"tasks": {"get_monitor_dashboard"}, "gmail": {"search", "read"}, "phone": {"transcript", "status"},
+                         "googlecalendar": {"calendar_list_calendars", "calendar_list_events", "calendar_find_free_time"},
                          "macmcp": {"call_mac_tool", "get_mac_file", "claude_code", "claude_code_status"},
-                         "harness": {"recent_log", "current_chat_project"}}
+                         "widgets": {"list_desktop_widgets", "read_desktop_widget"},
+                         "harness": {"recent_log", "current_chat_project", "read_chat_cards", "list_prompt_shortcuts",
+                                     "recent_desktop_visits"}}
 PRIVATE_TOOLS: dict[str, set[str]] = {"memory": {"recall"}, "secrets": set()}
 OTHERS_ALLOWED: dict[str, set[str] | None] = {
     "telegram": None, "memory": {"recall"},

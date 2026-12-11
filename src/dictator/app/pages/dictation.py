@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.harness import Harness
+from ...dictation.settings import HUD_POSITIONS, PROCESSING_LOOKS
 from .. import theme
 from ..bridge import Bridge
 from ..i18n import tr
@@ -44,10 +45,9 @@ from .common import (
 )
 
 MODES = ("holdOrDoubleTap", "hold", "tap", "doubleTap")
-ENGINES = ("automatic", "whisper", "external")
+ENGINES = ("automatic", "whisper", "tinyasr", "external")
 MODELS = ("auto", "tiny", "base", "small", "medium", "large-v3", "large-v3-turbo", "distil-large-v3")
 DEVICES = ("auto", "cpu", "cuda")
-HUD_POSITIONS = ("top", "bottom", "hidden")
 LANGUAGES = (("uz", "O'zbekcha"), ("ru", "Русский"), ("en", "English"), ("kk", "Қазақша"), ("tg", "Тоҷикӣ"),
              ("ky", "Кыргызча"), ("tr", "Türkçe"))
 DEFAULT_LANGUAGES = ["uz", "ru", "en"]
@@ -135,6 +135,11 @@ class DictationPage(QWidget):
             self.model.addItem(tr("dict.model.auto") if m == "auto" else m, m)
         self.device = _combo(DEVICES, "dict.device.")
         ef.addRow(tr("dict.engine"), self.engine)
+        self.tiny_install = QPushButton(tr("dict.tiny_install"))
+        self.tiny_install.clicked.connect(self.install_tinyasr)
+        ef.addRow(self.tiny_install)
+        self.engine.currentIndexChanged.connect(self.update_tiny_install)
+        self.update_tiny_install()
         ef.addRow(tr("dict.model"), self.model)
         ef.addRow(tr("dict.device"), self.device)
         self.locale = QComboBox()
@@ -177,6 +182,14 @@ class DictationPage(QWidget):
         hrow.addWidget(self.hud)
         hrow.addStretch()
         ol.addLayout(hrow)
+        effects = QHBoxLayout()
+        effects.addWidget(QLabel(tr("dict.look")))
+        self.look = _combo(PROCESSING_LOOKS, "dict.look.")
+        effects.addWidget(self.look)
+        effects.addStretch()
+        ol.addLayout(effects)
+        self.word_flight = Switch(tr("dict.flight"))
+        ol.addWidget(self.word_flight)
         lay.addWidget(out_box)
 
         brow = QHBoxLayout()
@@ -253,6 +266,8 @@ class DictationPage(QWidget):
         self.mute.setChecked(s.mute_other_audio)
         self.clean_up.setChecked(s.clean_up)
         _select(self.hud, s.hud_position)
+        _select(self.look, s.processing_look)
+        self.word_flight.setChecked(s.word_flight)
 
     def _changes(self) -> dict[str, Any]:
         return {
@@ -263,7 +278,8 @@ class DictationPage(QWidget):
             "restore_clipboard": self.restore_clipboard.isChecked(), "copy_only": self.copy_only.isChecked(),
             "live_preview": self.live_preview.isChecked(), "sounds": self.sounds.isChecked(),
             "mute_other_audio": self.mute.isChecked(), "clean_up": self.clean_up.isChecked(),
-            "hud_position": self.hud.currentData(),
+            "hud_position": self.hud.currentData(), "processing_look": self.look.currentData(),
+            "word_flight": self.word_flight.isChecked(),
         }
 
     def _update(self, note: str, **changes: Any) -> None:
@@ -276,6 +292,26 @@ class DictationPage(QWidget):
                 if note:
                     show_note(self.note, note, True)
         run_blocking(self.bridge, self, lambda: self.service.update_settings(**changes), on_done=done)
+
+    def update_tiny_install(self):
+        engine = getattr(self.service, "tinyasr", None)
+        self.tiny_install.setVisible(self.engine.currentData() == "tinyasr" and engine is not None)
+        if engine is not None:
+            self.tiny_install.setEnabled(not engine.ready)
+            self.tiny_install.setText(tr("dict.tiny_ready" if engine.ready else "dict.tiny_install"))
+
+    def install_tinyasr(self):
+        self.tiny_install.setEnabled(False)
+        self.tiny_install.setText(tr("dict.tiny_loading"))
+
+        def done(result):
+            self.update_tiny_install()
+            if isinstance(result, BaseException):
+                show_note(self.note, error_text(result), False)
+            else:
+                self.service._refresh_plan()
+
+        run_blocking(self.bridge, self, self.service.tinyasr.install, on_done=done)
 
     def save(self) -> None:
         changes = self._changes()

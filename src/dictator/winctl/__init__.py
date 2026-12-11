@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -12,12 +13,14 @@ from typing import TYPE_CHECKING, Any
 from ..contracts import browser_download_dir
 from . import l10n, login, toast
 from .backends import WindowsScriptBackend
+from .code_jobs import CodeJobs
 from .desktop import AppGate, DesktopControl
 from .files import FileGate
 from .keepawake import KeepAwake
 from .mcp_servers import MCPServers
 from .policy import FILE_NAME, PermissionStore, WindowsPermissions
 from .powershell import PowerShellTool
+from .render import RenderJobs
 from .scripts import ScriptBroker
 from .services import MacMCPService, MacService
 
@@ -90,7 +93,9 @@ def install(harness: Harness) -> WinCtl:
                          remember=gate.remember, remembered_forget=harness.approvals.remembered.forget,
                          remember_downloads=lambda text: gate.remember(text, within=str(browser_download_dir())))
     mac = MacService(broker=broker, powershell=powershell, desktop=desktop, files=gate, confirm=confirm, log=log)
-    macmcp = MacMCPService(servers=servers, files=gate, confirm=confirm, log=log)
+    renders = RenderJobs(confirm)
+    coding = CodeJobs(confirm, gate, harness.paths.state_file("claude-project-sessions.json"))
+    macmcp = MacMCPService(servers=servers, files=gate, confirm=confirm, log=log, renders=renders, coding=coding)
     harness.register_service(mac)
     harness.register_service(macmcp)
 
@@ -212,6 +217,7 @@ def install(harness: Harness) -> WinCtl:
             keep_awake.start()
 
     async def shutdown() -> None:
+        await asyncio.gather(renders.close(), coding.close())
         keep_awake.stop()
         await servers.stop_all()
         driver.close()

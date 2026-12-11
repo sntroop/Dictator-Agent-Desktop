@@ -95,10 +95,11 @@ class AgentGroups:
         if group is None:
             raise AutomationError(f"no group {ref}; see list_groups")
         with self.store.lock:
-            if name is not None and name.strip():
-                group.name = name.strip()[:60]
-            if members is not None:
-                group.members = self._members(members)
+            new_name = (name or "").strip()[:60] or group.name
+            if any(other.id != group.id and other.name.casefold() == new_name.casefold() for other in self.store.items):
+                raise AutomationError(f"there is already a group named {new_name}")
+            new_members = group.members if members is None else self._members(members)
+            group.name, group.members = new_name, new_members
             if discuss is not None:
                 group.discuss = discuss or None
             if summary is not None:
