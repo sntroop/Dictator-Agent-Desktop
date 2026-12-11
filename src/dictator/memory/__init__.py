@@ -24,6 +24,7 @@ from typing import Any
 from . import graph as graph_mod
 from .deep import SYNC_EVERY, DeepMemory, DeepMemoryError, retains
 from .index import MemoryIndex, resolve_model
+from .usage import TelegramUsage
 from .store import KINDS, MemoryError_, MemoryItem, UserMemory
 
 __all__ = ["MemoryManager", "install", "KINDS", "MemoryError_", "MemoryItem", "DeepMemoryError"]
@@ -72,13 +73,14 @@ class MemoryManager:
         self.recalls: dict[str, Any] = {"count": 0, "with_lines": 0, "ms": 0.0, "last": None}
         self._deep_graph: tuple[float, graph_mod.DeepPart] | None = None
         log = self._log
+        self.usage = TelegramUsage(paths.state_file("memory.json").parent)
         self.store = UserMemory(paths.state_file("memory.json"), log=log)
         # memory-vectors.bin; an older memory-vectors.json next to it is moved into it once
         self.index = MemoryIndex(paths.state_file("memory-vectors.bin"),
                                  llm=lambda: harness.components.get("llm"), model=self._embedding_model(), log=log)
         self.store.index = self.index
         self.deep = DeepMemory(paths.state_file("deep-memory.json"), endpoint=self._deep_url,
-                               redact=harness.journal.redact, log=log)
+                               redact=harness.journal.redact, log=log, usage=self.usage.digests)
         self.store.on_change.append(self._on_change)
         self.store.on_review.append(self._on_review)
         self._tasks: list[asyncio.Task] = []
@@ -191,6 +193,7 @@ class MemoryManager:
         return self.store.forget(item_id)
 
     async def clear(self, *, deep: bool = True) -> None:
+        self.usage.clear()
         self.store.clear()
         self.index.prune([])
         if deep and self.deep.configured:
@@ -295,18 +298,27 @@ class MemoryManager:
         return out
 
     # --- daily review ---
+    def _review_due(self) -> bool:
+        if self.store.due_for_reflection:
+            return True
+        last = self.store.last_reflection
+        if last and time.time() - last.timestamp() < 86400:
+            return False
+        return bool(self.usage.digests(after=last.astimezone().date().isoformat() if last else ""))
+
     async def review(self, *, force: bool = True) -> int:
         """Run the memory review as a detached agent turn and apply its JSON operations."""
         turns = self.harness.turns
         if turns is None:
             raise MemoryError_("the agent isn't running, so the memory review can't run now")
-        if not force and not self.store.due_for_reflection:
+        if not force and not self._review_due():
             return 0
         if self._reviewing is None:
             self._reviewing = asyncio.Lock()
         async with self._reviewing:
             key = f"memory-review-{int(time.time())}"
-            reply = await asyncio.wait_for(turns.run_detached(key, self.store.reflection_prompt()),
+            digest = "\n\n".join(text for _, text in self.usage.digests(days=7, include_today=True))
+            reply = await asyncio.wait_for(turns.run_detached(key, self.store.reflection_prompt(usage=digest)),
                                            timeout=REVIEW_TIMEOUT)
             return self.store.apply_reflection(reply or "")
 
@@ -334,7 +346,7 @@ class MemoryManager:
     async def _review_loop(self) -> None:
         while True:
             await asyncio.sleep(REVIEW_CHECK_EVERY)
-            if self._ready() and self.store.due_for_reflection:
+            if self._ready() and self._review_due():
                 try:
                     await self.review(force=False)
                 except Exception as e:

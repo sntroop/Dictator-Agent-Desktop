@@ -46,7 +46,7 @@ GROUPS = (
     ("settings.group.connections", ("telegram", "bot", "calendar", "phone")),
     ("settings.group.computer", ("dictation", "windows")),
 )
-SECTIONS = ("model", "agent", "memory", "skills", "secrets", "telegram", "bot", "calendar", "phone", "dictation", "windows", "about")
+SECTIONS = ("model", "agent", "memory", "skills", "secrets", "telegram", "bot", "calendar", "phone", "dictation", "windows", "appearance", "about")
 UI_STATE = "app-ui.json"
 
 
@@ -378,6 +378,10 @@ class SettingsHome(QWidget):
             lay.addWidget(box)
         box, bl = card(tr("settings.group.app"))
         bl.setSpacing(0)
+        appearance = SettingsRow("appearance", tr("page.appearance"))
+        appearance.clicked.connect(lambda: area.open("appearance"))
+        bl.addWidget(appearance)
+        self.rows["appearance"] = appearance
         self.lang_row = SettingsRow("language", tr("menu.language"), "globe", "green")
         self.lang_row.clicked.connect(lambda: area.window.language_menu(self.lang_row))
         bl.addWidget(self.lang_row)
@@ -385,6 +389,7 @@ class SettingsHome(QWidget):
         self.night_row.switch.setChecked(theme.current().night)
         self.night_row.switch.toggled.connect(area.window.set_night)
         bl.addWidget(self.night_row)
+        self.night_row.setVisible(theme.current() is not theme.MAC)
         self.guide_row = SettingsRow("guide", tr("settings.setup.open"), "list", "cyan")
         self.guide_row.set_subtitle(tr("settings.setup.sub"))
         self.guide_row.clicked.connect(lambda: area.start_guide())
@@ -400,6 +405,7 @@ class SettingsHome(QWidget):
         self.show_status(h.status)
 
     def _themed(self) -> None:
+        self.night_row.setVisible(theme.current() is not theme.MAC)
         self.night_row.switch.blockSignals(True)
         self.night_row.switch.setChecked(theme.current().night)
         self.night_row.switch.blockSignals(False)

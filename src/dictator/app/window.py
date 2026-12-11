@@ -108,7 +108,7 @@ PAGE_LOOK = {
     "windows": ("violet", "monitor"), "memory": ("pink", "brain"), "secrets": ("orange", "key"),
     "skills": ("cyan", "bolt"),
     "activity": ("green", "list"), "about": ("blue", "info"), "schedules": ("red", "clock"),
-    "settings": ("blue", "settings"),
+    "settings": ("blue", "settings"), "appearance": ("violet", "edit"),
 }
 RUNNING = ("starting", "ready", "provisioning")
 ROW = Qt.ItemDataRole.UserRole
@@ -1884,7 +1884,7 @@ class MainWindow(QMainWindow):
 
     PINNED = ("schedules", "activity")
     SETTINGS = ("settings", "home", "model", "agent", "telegram", "bot", "dictation", "windows", "memory", "skills",
-                "secrets", "about", "calendar", "phone")
+                "secrets", "about", "calendar", "phone", "appearance")
 
     def __init__(self, h: Harness, bridge: Bridge):
         super().__init__()
@@ -1906,14 +1906,23 @@ class MainWindow(QMainWindow):
         self.side = SidePanel()
         self.side.setMinimumWidth(260)
         self.side.setMaximumWidth(480)
+        self.settings_side_width = 272
         self.side_width = 350                          # what the user chose (dragging the divider)
         self.nav = self.side.list
         self.stack = QStackedWidget()
-        split.addWidget(self.side)
+        from .appearance import AppearancePage, SettingsSidebar
+
+        self.rail = QStackedWidget()
+        self.rail.setMinimumWidth(self.side.minimumWidth())
+        self.rail.setMaximumWidth(self.side.maximumWidth())
+        self.rail.addWidget(self.side)
+        self.mac_sidebar = SettingsSidebar(self.show_page)
+        self.rail.addWidget(self.mac_sidebar)
+        split.addWidget(self.rail)
         split.addWidget(self.stack)
         split.setStretchFactor(1, 1)
         split.setSizes([350, 830])
-        split.splitterMoved.connect(lambda pos, _i: setattr(self, "side_width", pos))
+        split.splitterMoved.connect(self._save_side_width)
         from .monitor_panel import ConversationStage, MonitorPanel
 
         stage = ConversationStage(split)
@@ -1960,6 +1969,7 @@ class MainWindow(QMainWindow):
             ("bot", tr("page.bot"), AreaPage(h, bridge, "bot", tr("page.bot"))),
             ("dictation", tr("page.dictation"), AreaPage(h, bridge, "dictation", tr("page.dictation"))),
             ("windows", tr("page.windows"), AreaPage(h, bridge, "winctl", tr("page.windows"))),
+            ("appearance", tr("page.appearance"), AppearancePage()),
             ("about", tr("page.about"), AboutPage(h, bridge)),
         ]
         self.settings = SettingsArea(self, h, bridge, sections)
@@ -2020,14 +2030,15 @@ class MainWindow(QMainWindow):
         self.drawer = Drawer(central)
         self.drawer.trigger = self.side.menu_btn
         self._build_drawer()
-        QShortcut(QKeySequence("Ctrl+F"), self, activated=self.side.search.setFocus)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=lambda: (
+            self.mac_sidebar.search if self.rail.currentWidget() is self.mac_sidebar else self.side.search).setFocus())
         QShortcut(QKeySequence("Ctrl+N"), self, activated=self.new_chat)
         QShortcut(QKeySequence("Ctrl+,"), self, activated=lambda: self.show_page("settings"))
         QShortcut(QKeySequence("Esc"), self.side.search, activated=self.side.search.clear,
                   context=Qt.ShortcutContext.WidgetShortcut)
         bridge.status_changed.connect(lambda _st: self.refresh_rows())
         bridge.journal_line.connect(self._journal)
-        theme.on_change(self, lambda c: theme.dark_title_bar(self, c.night))
+        theme.on_change(self, lambda c: (theme.dark_title_bar(self, c.night), self._sync_dock()))
         h.deliverers.append(self._deliver)
         self._timer = QTimer(self, interval=3000)
         self._timer.timeout.connect(self._tick)
@@ -2248,9 +2259,10 @@ class MainWindow(QMainWindow):
 
     def toggle_floating(self):
         if self._floating_geometry is None:
-            self._floating_geometry = (self.saveGeometry(), self.minimumSize(), self.side.isVisible())
+            self._floating_geometry = (self.saveGeometry(), self.minimumSize(), self.rail.isVisible())
             self.monitor_panel.dismiss()
-            self.side.hide()
+            self.rail.currentWidget().hide()
+            self.rail.hide()
             self.setMinimumSize(320, 300)
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
             self.showNormal()
@@ -2260,7 +2272,8 @@ class MainWindow(QMainWindow):
             self._floating_geometry = None
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, False)
             self.setMinimumSize(minimum)
-            self.side.setVisible(sidebar)
+            self.rail.setVisible(sidebar)
+            self.rail.currentWidget().show()
             self.restoreGeometry(geometry)
         self.chat.dock_handle.setVisible(self._floating_geometry is not None)
         self.show()
@@ -2815,12 +2828,14 @@ class MainWindow(QMainWindow):
         d.add_row(self.power_row)
         self.night_row = ToggleRow("moon", tr("menu.night"), theme.current().night, self.set_night)
         d.add_row(self.night_row)
+        self.night_row.setVisible(theme.current() is not theme.MAC)
         theme.on_change(self, lambda c: alive(self) and self._sync_night(c.night))
         from .. import __version__
 
         d.finish(f"{tr('app.name')} for Windows\n{tr('about.version')} {__version__}")
 
     def _sync_night(self, night: bool) -> None:
+        self.night_row.setVisible(theme.current() is not theme.MAC)
         self.night_row.box.blockSignals(True)
         self.night_row.box.setChecked(night)
         self.night_row.box.blockSignals(False)
@@ -2881,6 +2896,12 @@ class MainWindow(QMainWindow):
             self.settings_motion.direction = None
 
     def _sync_dock(self) -> None:
+        mac_settings = theme.current() is theme.MAC and self.stack.currentWidget() is self.settings
+        self.rail.setCurrentWidget(self.mac_sidebar if mac_settings else self.side)
+        if mac_settings:
+            self.mac_sidebar.select(self.settings.current_key())
+        if hasattr(self, "drawer"):
+            self._fit_side()
         key = "chat"
         if self.stack.currentWidget() is self.settings:
             key = "telegram" if self.settings.current_key() == "telegram" else "settings"
@@ -3141,12 +3162,19 @@ class MainWindow(QMainWindow):
 
     PAGE_ROOM = 500        # the chat list gives way (down to its minimum) before the page gets narrower than this
 
+    def _save_side_width(self, width, _index):
+        if self.rail.currentWidget() is self.mac_sidebar:
+            self.settings_side_width = width
+        else:
+            self.side_width = width
+
     def _fit_side(self) -> None:
-        if not alive(self) or not self.split.isVisible() or self.side.isHidden():
+        if not alive(self) or not self.split.isVisible() or self.rail.isHidden():
             return
         total = self.split.width() - self.split.handleWidth()
         base = self.centralWidget().width() - self.split.handleWidth()
-        want = max(self.side.minimumWidth(), min(self.side_width, base - self.PAGE_ROOM))
+        width = self.settings_side_width if self.rail.currentWidget() is self.mac_sidebar else self.side_width
+        want = max(self.side.minimumWidth(), min(width, base - self.PAGE_ROOM))
         if total > 0 and self.split.sizes()[0] != want:
             self.split.setSizes([want, total - want])
 

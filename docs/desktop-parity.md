@@ -67,7 +67,7 @@ This inventory follows the 81 user-facing items in the original comparison. It d
 | Telegram message type, author and audience filters | Desktop | The read tool exposes type, author and audience constraints. |
 | Quote, effect and send when online | Desktop | The Telegram send operation exposes all three parameters under account permissions. |
 | Learned Telegram phrasebook and fast-model routing | Desktop | Configure a fast model. Simple reads still pass through Telegram permissions. Successful phrasings are reused without saving the prompt text in the phrasebook. |
-| Thirty-day navigation history | Partial | Opt in to Dictator screen and chat visits. Activity inside the separate Telegram client is outside this history. |
+| Thirty-day navigation history | Windows fork | Opt in under Memory to learn from chat visits and Profile, Settings and Search in Telegram Dictator. The local journal feeds daily memory review and optional Hindsight. Other Telegram installations are outside this integration. |
 | Fact extraction, index and tool learning | Desktop | The existing memory and tool-learning services handle these. |
 | Mini App preparation, checks and polling recovery | Partial | Generate owner-scoped server files, approve the owner's menu button and restore polling. The guarded Serverless upload proxy remains open. |
 | Google Calendar | Desktop | Set up Google Calendar in Settings to list calendars and events, look for free time and approve changes. |

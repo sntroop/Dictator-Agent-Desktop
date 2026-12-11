@@ -99,7 +99,7 @@ def mark_path(s: Shapes) -> QPainterPath:
     return path
 
 
-def paint(p: QPainter, rect: QRectF, *, tile: bool = True, mark: Mark | None = None) -> None:
+def paint(p: QPainter, rect: QRectF, *, tile: bool = True, mark: Mark | None = None, monochrome: bool = False) -> None:
     """Draw the logo into a square `rect` (the shorter side is used, centred)."""
     side = min(rect.width(), rect.height())
     x = rect.left() + (rect.width() - side) / 2
@@ -110,8 +110,8 @@ def paint(p: QPainter, rect: QRectF, *, tile: bool = True, mark: Mark | None = N
     p.setPen(Qt.PenStyle.NoPen)
     if tile:
         grad = QLinearGradient(QPointF(x, y), QPointF(x + side, y + side))
-        grad.setColorAt(0, QColor(TOP))
-        grad.setColorAt(1, QColor(BOTTOM))
+        grad.setColorAt(0, QColor("#39393b" if monochrome else TOP))
+        grad.setColorAt(1, QColor("#161618" if monochrome else BOTTOM))
         p.setBrush(grad)
         p.drawRoundedRect(s.tile, s.radius, s.radius)
     p.setBrush(QColor(INK))
@@ -151,5 +151,6 @@ class LogoBadge(QWidget):
 
     def paintEvent(self, event: QPaintEvent) -> None:
         p = QPainter(self)
-        paint(p, QRectF(self.rect()))
+        from . import theme
+        paint(p, QRectF(self.rect()), monochrome=theme.current() is theme.MAC)
         p.end()

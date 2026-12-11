@@ -157,8 +157,10 @@ class DeepState:
 class DeepMemory:
     def __init__(self, state_path: Path | None, *, endpoint: Callable[[], str | None],
                  redact: Callable[[str], str] = lambda s: s, log: Callable[[str], None] = lambda _m: None,
-                 transport: httpx.AsyncBaseTransport | None = None):
+                 transport: httpx.AsyncBaseTransport | None = None,
+                 usage: Callable[[str], list[tuple[str, str]]] | None = None):
         self.state_path = state_path
+        self._usage = usage
         self._endpoint = endpoint
         self._redact = redact
         self._log = log
@@ -509,6 +511,14 @@ class DeepMemory:
             known.pop(fact_id, None)
             did_work = True
         self.state.facts = known
+        if self._usage:
+            for day, summary in self._usage(self.state.usageThrough or ""):
+                await self.retain([{"document_id": f"telegram-usage-{day}", "content": self._redact(summary),
+                                    "context": "Telegram navigation counts for one day", "tags": ["usage"],
+                                    "update_mode": "replace"}])
+                self.state.usageThrough = day
+                self._save()
+                did_work = True
         self._save()
         return did_work
 

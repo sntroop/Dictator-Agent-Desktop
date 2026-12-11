@@ -62,7 +62,8 @@ class TrayApp:
         menu.addSeparator()
         for text, page in ((tr("tray.open"), "chat"), (tr("page.settings"), "settings")):
             act = QAction(text, menu)
-            act.triggered.connect(lambda _=False, p=page: self.window.show_page(p))
+            act.triggered.connect(lambda _=False, p=page: self.window.show_page(
+                "settings" if p == "chat" and theme.current() is theme.MAC else p))
             menu.addAction(act)
         self.start_action = QAction(tr("tray.start"), menu)
         self.start_action.triggered.connect(self.toggle_agent)
@@ -133,7 +134,8 @@ class TrayApp:
 
     def on_tray(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
-            self.window.show_page("chat" if self.h.status.phase == "ready" else "settings")
+            chat = self.h.status.phase == "ready" and theme.current() is not theme.MAC
+            self.window.show_page("chat" if chat else "settings")
 
     def on_status(self, st: Status) -> None:
         detail = f" — {st.detail}" if st.detail else ""
@@ -213,6 +215,8 @@ def main() -> int:
 
     if needs_guide(harness):                          # the very first run: the step-by-step setup
         QTimer.singleShot(0, tray.window.start_guide)
+    elif theme.current() is theme.MAC:
+        QTimer.singleShot(0, lambda: tray.window.show_page("settings" if has_key else "model"))
     elif has_key:
         QTimer.singleShot(0, lambda: tray.window.show_page("chat"))
     else:

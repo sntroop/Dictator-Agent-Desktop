@@ -78,6 +78,7 @@ class ClientAPI:
         r.add_post("/v1/message", self.message)
         r.add_post("/v1/telegram/message", self.message)
         r.add_get("/v1/telegram/history", self.history)
+        r.add_post("/v1/telegram/usage", self.telegram_usage)
         r.add_post("/v1/cancel", self.cancel)
         r.add_post("/v1/reset", self.reset)
         r.add_post("/v1/command", self.command)
@@ -227,6 +228,16 @@ class ClientAPI:
         if not handler:
             return web.json_response({"error": "Open the Dictator desktop app first"}, status=503)
         return web.json_response(await handler(action, chat, text))
+
+    async def telegram_usage(self, request: web.Request) -> web.Response:
+        data = await self._json(request)
+        if set(data) != {"consent", "kind", "name", "type"} or any(
+                not isinstance(value, str) or len(value) > 80 for value in data.values()):
+            raise web.HTTPBadRequest()
+        memory = self.h.components.get("memory")
+        if memory:
+            memory.usage.record(data["kind"], data["name"], data["type"], consent=data["consent"])
+        return web.Response(status=204)
 
     async def history(self, request: web.Request) -> web.Response:
         hist = self.h.components.get("history")

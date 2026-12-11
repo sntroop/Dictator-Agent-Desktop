@@ -69,6 +69,9 @@ def test_dock_page_motion_and_retargeting(harness, bridge, qapp, monkeypatch):
     from dictator.app.motion import SlidingTabs
     from dictator.app.window import MainWindow
 
+    # The original three-button dock stays on screen throughout navigation in Classic.
+    monkeypatch.setattr(theme, "_current", theme.DAY)
+    monkeypatch.setattr(theme, "saved_appearance", lambda: "classic")
     monkeypatch.setattr(theme, "reduced_motion", lambda: False)
     win = MainWindow(harness, bridge)
     win.side.tabs["chat"].click()

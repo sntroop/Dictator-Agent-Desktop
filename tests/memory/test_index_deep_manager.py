@@ -152,6 +152,28 @@ async def test_deep_pauses_after_failures(tmp_path):
     assert deep.recall_paused_until is not None
 
 
+async def test_opted_in_navigation_reaches_review_and_hindsight(harness, tmp_path):
+    manager = memory_pkg.MemoryManager(harness)
+    manager.usage.set_enabled(True)
+    manager.usage.clock = lambda: 1781006400
+    assert manager.usage.record("chat", "Planning group", "group")
+    manager.usage.clock = lambda: 1781092800
+    prompts = []
+    def reply(_key, text):
+        prompts.append(text)
+        return '{"operations":[]}'
+    harness.turns.reply = reply
+    await manager.review()
+    assert "Planning group" in prompts[0]
+    api = Hindsight()
+    deep = DeepMemory(tmp_path / "sync.json", endpoint=lambda: "http://hindsight",
+                      transport=httpx.MockTransport(api), usage=manager.usage.digests)
+    assert await deep.sync(manager.store)
+    retained = [item for m, p, b in api.requests if m == "POST" and p.endswith("/memories") for item in b["items"]]
+    assert any("usage" in item["tags"] and "Planning group" in item["content"] for item in retained)
+    assert not await deep.sync(manager.store)
+
+
 async def test_manager_provider_contract(harness):
     manager = memory_pkg.install(harness)
     assert harness.components["memory"] is manager

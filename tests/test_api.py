@@ -49,6 +49,25 @@ def auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+async def test_telegram_usage_requires_full_scope_and_current_consent(client):
+    from types import SimpleNamespace
+    from dictator.memory.usage import TelegramUsage
+
+    c, api = client
+    usage = TelegramUsage(api.h.paths.state)
+    api.h.components["memory"] = SimpleNamespace(usage=usage)
+    usage.set_enabled(True)
+    data = {"kind": "chat", "type": "group", "name": "Trips", "consent": usage.marker.read_text()}
+    path = "/v1/telegram/usage"
+    for headers in ({}, auth(api.setup_token)):
+        assert (await c.post(path, json=data, headers=headers)).status == 403
+    assert (await c.post(path, json={**data, "text": "message"}, headers=auth(api.full_token))).status == 400
+    assert (await c.post(path, json={**data, "consent": "old"}, headers=auth(api.full_token))).status == 204
+    assert not usage.digests(include_today=True)
+    assert (await c.post(path, json=data, headers=auth(api.full_token))).status == 204
+    assert "Trips" in usage.digests(include_today=True)[0][1]
+
+
 async def test_status_is_public_but_reduced(client):
     c, api = client
     r = await c.get("/v1/status")

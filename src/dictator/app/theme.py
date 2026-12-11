@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import (
     QEasingCurve,
@@ -93,6 +93,14 @@ DAY = Palette(
     service_bg="rgba(249,250,252,244)", chat_background="#ffffff", bubble_out_top="#5097cb", scroll="rgba(83,88,95,86)",
 )
 
+MAC = replace(
+    DAY, accent="#161617", accent_hover="#333335", accent_soft="#ececee", window="#ffffff",
+    page="#f5f5f7", card="#ffffff", divider="#e1e1e4", band="#f5f5f7", text="#171719",
+    muted="#64646b", hover="#f1f1f3", selected="#242426", selected_muted="#eeeeef",
+    bubble_in="#f7f7f8", bubble_out="#eeeeef", bubble_out_top="#eeeeef", bubble_out_text="#171719",
+    time_out="#595960", check_out="#45454a", badge="#222224", input_bg="#f1f1f3",
+)
+
 NIGHT = Palette(
     night=True, accent="#65b4f0", accent_hover="#87c9fb", accent_soft="#273d54",
     window="#19222d", page="#101820", card="#1e2c3b", divider="#293847", band="#101820",
@@ -139,6 +147,18 @@ _current: Palette = DAY
 
 def current() -> Palette:
     return _current
+
+
+def saved_appearance() -> str:
+    value = QSettings("Dictator", "ui").value("appearance", "mac")
+    return "classic" if value == "classic" else "mac"
+
+
+def set_appearance(app: QApplication, style: str) -> None:
+    if style not in {"mac", "classic"}:
+        raise ValueError(style)
+    QSettings("Dictator", "ui").setValue("appearance", style)
+    apply(app)
 
 
 def saved_night() -> bool:
@@ -281,11 +301,13 @@ class _PopupCorners(QObject):
 
 def apply(app: QApplication, night: bool | None = None) -> Palette:
     global _current
-    if night is None:
-        night = saved_night()
-    else:
+    if night is not None:
         QSettings("Dictator", "ui").setValue("night", bool(night))
-    _current = NIGHT if night else DAY
+    if night is None and saved_appearance() == "mac":
+        _current = MAC
+    else:
+        use_night = saved_night() if night is None else night
+        _current = NIGHT if use_night else DAY
     c = _current
     if not hasattr(app, "_popup_corners"):
         app._popup_corners = _PopupCorners(app)
@@ -317,7 +339,7 @@ def apply(app: QApplication, night: bool | None = None) -> Palette:
 def style_sheet(c: Palette) -> str:
     knob = "#ffffff"
     toggle_off = icons.control_file("toggle_off", track="#8998ab" if not c.night else "#53647b", knob=knob)
-    toggle_on = icons.control_file("toggle_on", track="#218660" if not c.night else "#299666", knob=knob)
+    toggle_on = icons.control_file("toggle_on", track=c.accent if c is MAC else "#218660" if not c.night else "#299666", knob=knob)
     toggle_dis = icons.control_file("toggle_off", track=c.divider, knob=knob, ring=c.divider)
     radio_off = icons.control_file("radio_off", ring=c.muted)
     radio_on = icons.control_file("radio_on", ring=c.accent)
@@ -325,7 +347,7 @@ def style_sheet(c: Palette) -> str:
     box_on = icons.control_file("box_on", ring=c.accent)
     chevron = icons.control_file("chevron", ring=c.muted)
     branch_right = icons.control_file("branch_right", ring=c.muted)
-    ring = "#1a5fb4" if not c.night else "#a9d6ff"     # keyboard focus ring (contrasts with accent fills too)
+    ring = "#67676d" if c is MAC else "#1a5fb4" if not c.night else "#a9d6ff"     # keyboard focus ring (contrasts with accent fills too)
     chrome = "#37404d" if c.night else "#f0f1f4"
     return f"""
 * {{ outline: none; }}
@@ -371,7 +393,7 @@ QToolButton#DockTab:checked {{ background: transparent; color: {c.accent}; }}
 #PairingCode {{ background: {c.input_bg}; color: {c.text}; font-family: Consolas; font-size: 22pt;
     font-weight: 600; padding: 10px; border-radius: 14px; }}
 #SendButton {{ background: {c.selected}; border-radius: 15px; padding: 0; }}
-#SendButton:hover {{ background: {"#3d65bd" if c.night else "#184fae"}; }}
+#SendButton:hover {{ background: {c.accent_hover if c is MAC else "#3d65bd" if c.night else "#184fae"}; }}
 #SendButton[idle="true"] {{ background: transparent; border: none; }}
 #SettingsPage {{ background: {c.page}; }}
 #SettingsCard, #Card {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 12px; }}
@@ -428,7 +450,7 @@ QPushButton:hover {{ background: {c.accent_soft}; }}
 QPushButton:pressed {{ background: {c.divider}; }}
 QPushButton:disabled {{ color: {c.muted}; }}
 QPushButton[primary="true"] {{ background: {c.selected}; color: #ffffff; border-radius: 8px; }}
-QPushButton[primary="true"]:hover {{ background: {"#3d65bd" if c.night else "#184fae"}; }}
+QPushButton[primary="true"]:hover {{ background: {c.accent_hover if c is MAC else "#3d65bd" if c.night else "#184fae"}; }}
 QPushButton[primary="true"]:disabled {{ background: {c.divider}; color: {c.muted}; }}
 QPushButton[danger="true"] {{ color: {c.danger}; }}
 QPushButton[danger="true"]:hover {{ background: {"#fdecec" if not c.night else "#3a2328"}; }}
@@ -518,6 +540,8 @@ QDialogButtonBox QPushButton {{ min-width: 64px; }}
 
 def paint_avatar(p: QPainter, rect: QRectF, color: str, glyph: str = "", letter: str = "", *, tile=False) -> None:
     top, bottom = AVATAR_COLORS.get(color, AVATAR_COLORS["blue"])
+    if current() is MAC and glyph:
+        top, bottom = "#343436", "#171719"
     grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
     grad.setColorAt(0, QColor(top))
     grad.setColorAt(1, QColor(bottom))

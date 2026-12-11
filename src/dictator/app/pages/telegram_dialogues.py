@@ -115,7 +115,13 @@ class TelegramDialogues(QWidget):
         if "local_chat" in item.data(ROLE):
             self.note.setText(tr("tg.local_assistant"))
             return
+        peer = item.data(ROLE)
         def show(result):
+            memory = self.h.components.get("memory")
+            if self.isVisible() and self.window().isActiveWindow() and memory and peer.get("title"):
+                kind = {"user": "private", "supergroup": "group"}.get(peer.get("type"), peer.get("type"))
+                from ...memory.usage import PEER_TYPES
+                memory.usage.record("chat", peer["title"], kind if kind in PEER_TYPES else "unknown")
             for msg in sorted(result["messages"], key=lambda m: m["id"]):
                 body = str(msg.get("text") or msg.get("media") or "")
                 line = QListWidgetItem(f"{msg.get('from', '')} · {' '.join(body.split())[:140]}", self.messages)

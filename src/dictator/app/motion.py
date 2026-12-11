@@ -206,7 +206,7 @@ class Switch(QCheckBox):
             return
         c = theme.current()
         off = QColor("#53647b" if c.night else "#8998ab")
-        on = QColor("#299666" if c.night else "#218660")
+        on = QColor(c.accent if c is theme.MAC else "#299666" if c.night else "#218660")
         v = self.position
         channels = zip(off.getRgbF()[:3], on.getRgbF()[:3], strict=True)
         track = QColor.fromRgbF(*(a + (b - a) * v for a, b in channels))
