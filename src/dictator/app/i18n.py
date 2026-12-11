@@ -1353,6 +1353,8 @@ STRINGS.update({
                             "ru": "Включите диктовку (необязательно)"},
     "guide.optional": {"uz": "ixtiyoriy", "en": "optional", "ru": "необязательно"},
     "guide.step": {"uz": "{n}-qadam, jami {total}", "en": "Step {n} of {total}", "ru": "Шаг {n} из {total}"},
+    "chat.expand_dictator": {"en": "Expand Dictator", "ru": "Развернуть Dictator", "uz": "Dictator oynasini kengaytirish"},
+    "chat.telegram_back": {"en": "Back to Telegram chats", "ru": "К чатам Telegram", "uz": "Telegram chatlariga qaytish"},
     "guide.back": {"uz": "Orqaga", "en": "Back", "ru": "Назад"},
     "guide.skip": {"uz": "O'tkazib yuborish", "en": "Skip", "ru": "Пропустить"},
     "guide.next": {"uz": "Keyingi", "en": "Next", "ru": "Далее"},

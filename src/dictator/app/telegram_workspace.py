@@ -1,5 +1,10 @@
 """Lease the existing desktop workspace to the local Telegram client's native window."""
 import time
+from collections import deque
+
+from . import theme
+from .chatview import recolor, tool_button
+from .i18n import tr
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -27,6 +32,9 @@ class TelegramWorkspace:
         self.lease = self.chat = ""
         self.last_touch = 0.0
         self.return_requested = False
+        self.inline = self.compact = False
+        self.controls = []
+        self.quotes = deque(maxlen=256)
         self.views = {}
         self.last_drafts = {}
         self.retired = {}
@@ -35,16 +43,66 @@ class TelegramWorkspace:
         self.escape = QShortcut(QKeySequence("Ctrl+Shift+Return"), main)
         self.escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.escape.setEnabled(False)
-        self.escape.activated.connect(self.request_return)
+        self.escape.activated.connect(self.toggle_layout)
+        main.stack.currentChanged.connect(self.navigation_changed)
         QApplication.instance().aboutToQuit.connect(self.release)
 
     def request_return(self):
-        self.return_requested = True
+        if self.inline and not self.compact:
+            self.set_compact(True)
+        else:
+            self.return_requested = True
 
-    async def handle(self, action, lease, chat, draft):
+    def toggle_layout(self):
+        if self.inline:
+            self.set_compact(not self.compact)
+        else:
+            self.request_return()
+
+    def navigation_changed(self, _index):
+        if self.compact and self.main.stack.currentWidget() is not self.main.holders.get(self.chat):
+            self.set_compact(False, restore=False)
+
+    def remember_view(self):
+        main = self.main
+        if main.stack.currentWidget() is main.settings:
+            self.views[self.chat] = main.settings.current_key()
+        elif 0 <= main.nav.currentRow() < len(main.keys):
+            self.views[self.chat] = main.keys[main.nav.currentRow()]
+
+    def restore_view(self):
+        previous = self.views.get(self.chat)
+        if previous and (previous in self.main.keys or previous in self.main.SETTINGS):
+            self.main.show_page(previous)
+
+    def set_compact(self, compact, *, restore=True):
+        if compact == self.compact:
+            return
+        if compact:
+            self.remember_view()
+        self.compact = compact
+        if compact:
+            self.main.open_library_chat(self.chat)
+        elif restore:
+            self.restore_view()
+        self.main.rail.setVisible(not compact)
+        for button in self.controls:
+            button.setVisible(compact)
+        self.main._fit_side()
+
+    def add_controls(self, page):
+        for icon, label, callback in (("back", "chat.telegram_back", self.request_return),
+                                      ("expand_chat", "chat.expand_dictator", self.toggle_layout)):
+            button = tool_button(icon, tr(label), 18, 32)
+            page.top.actions.insertWidget(len(self.controls), button)
+            button.clicked.connect(callback)
+            theme.on_change(button, lambda palette, b=button: recolor(b, palette.muted))
+            self.controls.append(button)
+
+    async def handle(self, action, lease, chat, draft, quote_id=None):
         def dispatch(reply):
             try:
-                reply(self.command(action, lease, chat, draft))
+                reply(self.command(action, lease, chat, draft, quote_id))
             except Exception as error:
                 if self.lease == lease:
                     self.release()
@@ -52,16 +110,16 @@ class TelegramWorkspace:
                 reply({"error": "Dictator could not display the workspace."})
         return await self.main.bridge.ask_ui(dispatch)
 
-    def command(self, action, lease, chat, draft=""):
+    def command(self, action, lease, chat, draft="", quote_id=None):
         now = time.monotonic()
         self.retired = {key: until for key, until in self.retired.items() if until > now}
-        if action == "open":
+        if action in {"open", "inline"}:
             if lease in self.retired:
                 return {"error": "This workspace was closed."}
             if self.lease and (self.lease, self.chat) != (lease, chat):
-                return {"error": "Dictator is expanded in another Telegram window."}
+                return {"error": "Dictator is open in another Telegram window."}
             if not self.surface:
-                self.mount(lease, chat, draft)
+                self.mount(lease, chat, draft, inline=action == "inline")
             self.last_touch = now
             return {"window": str(int(self.surface.winId()))}
         if (lease, chat) != (self.lease, self.chat):
@@ -72,16 +130,33 @@ class TelegramWorkspace:
         if action == "close":
             return {"draft": self.release()}
         self.last_touch = now
+        if action == "compact" and self.inline:
+            self.set_compact(True)
         if not self.surface.isVisible():
             self.surface.show()
+            self.main.show()
             self.fit()
+        if self.inline:
+            result = {"back": self.return_requested}
+            if quote_id:
+                if quote_id not in self.quotes:
+                    self.set_compact(True)
+                    page = self.main.pages[chat]
+                    existing = page.input.toPlainText()
+                    page.input.setPlainText((existing.rstrip() + "\n\n" if existing.strip() else "") + draft)
+                    page.flush_draft()
+                    self.quotes.append(quote_id)
+                result["quote_id"] = quote_id
+            result["mode"] = "compact" if self.compact else "full"
+            return result
         return {"collapse": self.return_requested}
 
-    def mount(self, lease, chat, draft):
+    def mount(self, lease, chat, draft, *, inline=False):
         main = self.main
         if main._floating_geometry is not None:
             main.toggle_floating()
         self.lease, self.chat = lease, chat
+        self.rail_hidden = main.rail.isHidden()
         self.geometry = main.saveGeometry()
         self.flags = main.windowFlags()
         self.minimum = main.minimumSize()
@@ -96,16 +171,19 @@ class TelegramWorkspace:
         page = main.pages[chat]
         existing = page.input.toPlainText()
         base = self.last_drafts.get(chat)
-        if draft != existing and draft != base:
+        if not inline and draft != existing and draft != base:
             if existing == base or not existing:
                 page.input.setPlainText(draft)
             elif draft:
                 # Preserve two independently edited drafts.
                 page.input.setPlainText(existing + "\n\n" + draft)
             page.flush_draft()
-        previous = self.views.get(chat)
-        if previous and (previous in main.keys or previous in main.SETTINGS):
-            main.show_page(previous)
+        self.inline = self.compact = inline
+        if inline:
+            self.add_controls(page)
+            main.rail.hide()
+        else:
+            self.restore_view()
         self.fit()
         self.return_requested = False
         self.escape.setEnabled(True)
@@ -124,10 +202,13 @@ class TelegramWorkspace:
         main, surface = self.main, self.surface
         self.watch.stop()
         self.escape.setEnabled(False)
-        if main.stack.currentWidget() is main.settings:
-            self.views[self.chat] = main.settings.current_key()
-        elif 0 <= main.nav.currentRow() < len(main.keys):
-            self.views[self.chat] = main.keys[main.nav.currentRow()]
+        if not self.compact:
+            self.remember_view()
+        self.inline = self.compact = False
+        for button in self.controls:
+            button.hide()
+            button.deleteLater()
+        self.controls.clear()
         page = main.pages.get(self.chat)
         draft = page.input.toPlainText() if page else ""
         if page:
@@ -140,6 +221,7 @@ class TelegramWorkspace:
         main.hide()
         main.windowHandle().setParent(None)
         main.setWindowFlags(self.flags)
+        main.rail.setVisible(not self.rail_hidden)
         main.setMinimumSize(self.minimum)
         main.restoreGeometry(self.geometry)
         surface.hide()
