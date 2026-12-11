@@ -1,112 +1,132 @@
-"""The desktop approval desk: a topmost dialog with the exact values and an "Always" checkbox (contracts.ApprovalDesk).
-It races the Telegram bot desk; whichever answers first wins, and `resolved()` closes this dialog."""
+"""Show pending permission requests inside the main window. The paired bot can resolve the same request."""
 from __future__ import annotations
 
 import asyncio
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QCheckBox,
-    QDialog,
-    QDialogButtonBox,
-    QHBoxLayout,
-    QLabel,
-    QPlainTextEdit,
-    QVBoxLayout,
-)
+from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QMainWindow, QScrollArea, QVBoxLayout
 
 from ..contracts import ConfirmRequest, ConfirmResult
-from . import icons, theme
 from .bridge import Bridge
 from .i18n import tr
+from .motion import Switch
+from .sheets import Sheet, label
 
 
-class ApprovalDialog(QDialog):
-    """A messenger-style box: bold title, the request in a quiet panel, a switch, flat buttons on the right."""
+class ApprovalSheet(Sheet):
+    def __init__(self, host, request: ConfirmRequest):
+        title = request.action_label or request.title
+        if request.kind == "start_bot" and request.action_label:
+            title = tr("sheet.start_bot")
+        super().__init__(host, title, width=488)
+        self.remember = False
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel = QFrame()
+        panel.setObjectName("SheetFacts")
+        rows = QVBoxLayout(panel)
+        rows.setContentsMargins(14, 12, 14, 12)
+        rows.setSpacing(6)
 
-    def __init__(self, request: ConfirmRequest):
-        super().__init__(None, Qt.WindowType.Dialog | Qt.WindowType.WindowStaysOnTopHint)
-        c = theme.current()
-        self.setWindowTitle(tr("approve.title"))
-        self.setMinimumWidth(500)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 16, 14)
-        lay.setSpacing(12)
-        head = QHBoxLayout()
-        glyph = QLabel()
-        glyph.setPixmap(icons.pixmap("key", c.accent, 26, self.devicePixelRatioF() or 1.0))
-        head.addWidget(glyph, 0, Qt.AlignmentFlag.AlignTop)
-        head.addSpacing(6)
-        title = QLabel(f"<b>{_esc(request.title)}</b>")
-        title.setWordWrap(True)
-        title.setStyleSheet("font-size: 12pt;")
-        head.addWidget(title, 1)
-        lay.addLayout(head)
-        if request.text:
-            body = QPlainTextEdit(request.text)
-            body.setReadOnly(True)
-            body.setMaximumHeight(220)
-            body.setStyleSheet(f"QPlainTextEdit {{ background: {c.page}; border: none; border-radius: 10px; "
-                               "padding: 8px; font-family: Consolas, monospace; font-size: 9.5pt; }")
-            lay.addWidget(body)
-        self.always = QCheckBox(tr("chk.always"))
+        def line(text, style=""):
+            item = label(text, style)
+            item.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            rows.addWidget(item)
+
+        if request.action_label:
+            self.body.addWidget(label(tr("approve.title"), "SheetHint"))
+            source_key = "sheet.source." + request.source
+            source = tr(source_key)
+            facts = [("sheet.source", request.source if source == source_key else source), *request.facts]
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(16)
+            grid.setVerticalSpacing(10)
+            grid.setColumnStretch(1, 1)
+            for row, (key, value) in enumerate(facts):
+                key_label = label(tr(key), "SheetHint")
+                key_label.setWordWrap(False)
+                value_label = label(value)
+                value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                grid.addWidget(key_label, row, 0, Qt.AlignmentFlag.AlignTop)
+                grid.addWidget(value_label, row, 1)
+            rows.addLayout(grid)
+            for notice in request.notices:
+                line(notice, "SheetWarning")
+            if request.details:
+                rows.addSpacing(4)
+                line(tr("sheet.details"), "SheetHint")
+                for detail in request.details:
+                    line(detail)
+        elif request.text:
+            line(request.text)
+        if rows.count():
+            scroll.setWidget(panel)
+            self.body.addWidget(scroll)
+            self.scroll, self.rows = scroll, rows
+        else:
+            panel.deleteLater()
+            scroll.deleteLater()
+            self.scroll = None
+        self.always = Switch(tr("sheet.remember"))
         self.always.setVisible(request.allow_always)
-        lay.addWidget(self.always)
-        buttons = QDialogButtonBox()
-        self.allow = buttons.addButton(tr("btn.allow"), QDialogButtonBox.ButtonRole.AcceptRole)
-        self.deny = buttons.addButton(tr("btn.deny"), QDialogButtonBox.ButtonRole.RejectRole)
-        theme.mark(self.deny, danger=True)
-        self.deny.setDefault(True)  # Enter never approves by accident
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay.addWidget(buttons)
-        theme.dark_title_bar(self, c.night)
+        self.body.addWidget(self.always)
+        self.deny = self.button(tr("btn.deny"), lambda: self.choose(False))
+        self.allow = self.button(tr("btn.allow"), lambda: self.choose(True), primary=True)
+        self.initial_focus = self.deny
+        self.return_action = self.reject
 
+    def _place(self):
+        if self.scroll is not None:
+            width = min(self.target_width, self.host.width() - 32) - 68
+            needed = self.rows.heightForWidth(max(1, width))
+            self.scroll.setFixedHeight(min(max(50, needed + 2), max(60, self.host.height() - 254), 390))
+        super()._place()
 
-def _esc(s: str) -> str:
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    def choose(self, allow):
+        self.remember = self.always.isVisible() and self.always.isChecked()
+        self.done(int(allow))
 
 
 class UiDesk:
     name = "ui"
 
-    def __init__(self, bridge: Bridge):
+    def __init__(self, bridge: Bridge, window: QMainWindow):
         self.bridge = bridge
-        self._open: dict[str, ApprovalDialog] = {}
+        self.window = window
+        self._open: dict[str, ApprovalSheet] = {}
 
     async def ask(self, request: ConfirmRequest) -> ConfirmResult | None:
         def show(reply) -> None:
-            dlg = ApprovalDialog(request)
-            dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dlg = ApprovalSheet(self.window.centralWidget(), request)
             self._open[request.id] = dlg
 
             def finished(code: int) -> None:
-                self._open.pop(request.id, None)
-                if getattr(dlg, "_resolved_elsewhere", False):
-                    return
-                answer = "approved" if code == QDialog.DialogCode.Accepted else "declined"
-                reply(ConfirmResult(answer=answer, always=dlg.always.isChecked(), answered_by="ui"))
+                pending = self._open.pop(request.id, None)
+                if pending is not None:
+                    answer = "approved" if code else "declined"
+                    reply(ConfirmResult(answer=answer, always=dlg.remember, answered_by="ui"))
+                dlg.deleteLater()
 
             dlg.finished.connect(finished)
-            dlg.show()
-            dlg.raise_()
-            dlg.activateWindow()
+            if self.window.isMinimized():
+                self.window.setWindowState(self.window.windowState() & ~Qt.WindowState.WindowMinimized)
+            self.window.show()
+            dlg.present()
+            QApplication.alert(self.window)
 
         try:
             return await self.bridge.ask_ui(show)
         except asyncio.CancelledError:
-            # the turn stopped or the caller gave up: core never calls resolved(), so close the dialog here; an
-            # Allow click on a dialog nobody waits for would do nothing. Queued after show(), so it finds it.
             self.bridge.ui(lambda: self._close(request.id))
             raise
 
     def _close(self, request_id: str) -> None:
         dlg = self._open.pop(request_id, None)
         if dlg is not None:
-            dlg._resolved_elsewhere = True  # type: ignore[attr-defined]
             dlg.reject()
 
     async def resolved(self, request: ConfirmRequest, result: ConfirmResult) -> None:
-        if result.answered_by == "ui":
-            return
-        self.bridge.ui(lambda: self._close(request.id))
+        if result.answered_by != "ui":
+            self.bridge.ui(lambda: self._close(request.id))

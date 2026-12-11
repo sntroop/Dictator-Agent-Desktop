@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ..contracts import ActingScope
+from ..core.monitoring import event, telegram_read, tracking
 from .agents import CustomAgents
 from .common import (
     AutomationError,
@@ -289,6 +290,13 @@ class Automations:
                 self.store.save()
 
     # --- create / change ---
+    def _account_chat(self, chat: str) -> str:
+        group = self.runner.h.components.get("telegram_accounts")
+        if group is None or (chat.partition(":")[1] and chat.partition(":")[0].isdigit()):
+            return chat
+        account = group.executor.default_account
+        return f"{account}:{chat}" if account else chat
+
     def watch(self, chat: str, *, title: str | None = None, instructions: str = "", every_minutes: int | None = None,
               report_to: str | None, agent: int | None = None, act: bool = False) -> Automation:
         chat = (chat or "").strip()
@@ -299,7 +307,7 @@ class Automations:
             raise AutomationError(problem)
         minutes = max(MINIMUM_WATCH_MINUTES, min(24 * 60, every_minutes or 5))
         name = (title or "").strip()[:80]
-        return self._add("watch", name or chat, chat, instructions.strip() or DEFAULT_WATCH, minutes, now(),
+        return self._add("watch", name or chat, self._account_chat(chat), instructions.strip() or DEFAULT_WATCH, minutes, now(),
                          report_to, agent, act=act)
 
     def schedule(self, title: str, prompt: str, *, at: dt.datetime | None = None, in_minutes: int | None = None,
@@ -377,7 +385,7 @@ class Automations:
             if instructions is not None:
                 item.instructions = instructions.strip()
             if chat is not None:
-                item.chat, item.lastSeen, item.retried = chat.strip(), None, None
+                item.chat, item.lastSeen, item.retried = self._account_chat(chat.strip()), None, None
             if every_minutes is not None:
                 if item.kind == "watch":
                     item.everyMinutes = max(MINIMUM_WATCH_MINUTES, min(24 * 60, every_minutes))
@@ -455,12 +463,19 @@ class Automations:
         telegram = self.runner.h.telegram
         if telegram is None or not getattr(telegram, "connected", False):
             raise AutomationError("Telegram isn't connected")
+        group = self.runner.h.components.get("telegram_accounts")
+        if group is not None and not (chat.partition(":")[1] and chat.partition(":")[0].isdigit()):
+            if not group.primary.connected:
+                raise AutomationError("The original account for this watch is offline.")
+            chat = f"{group.primary.key}:{chat}"
         result = await telegram.call("read_messages", {"chat": chat, "limit": 50})
+        telegram_read(chat, result)
         return _messages(result)
 
     async def _perform(self, item: Automation, date: dt.datetime) -> None:
         try:
-            await self._perform_inner(item, date)
+            with tracking(self.runner, "automation", item.id):
+                await self._perform_inner(item, date)
         finally:
             self._busy.discard(item.id)
 
@@ -527,6 +542,7 @@ class Automations:
                 result = reply or "Done."
                 if reply and not is_silent(reply):
                     notification = f"⏰ **{item.title}**\n\n{reply}"
+        event("result", result or "")
         with self.store.lock:
             stored = self.store.find(item.id)
             if stored is not None:

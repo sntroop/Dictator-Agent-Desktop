@@ -29,6 +29,7 @@ from ...core.harness import Harness
 from .. import theme
 from ..bridge import Bridge
 from ..i18n import tr
+from ..motion import Switch
 from ..window import page_title
 from .common import (
     alive,
@@ -92,7 +93,7 @@ class DictationPage(QWidget):
         self.status.setWordWrap(True)
         self.status.setStyleSheet("font-size: 15px; margin-top: 6px;")
         lay.addWidget(self.status)
-        self.enabled = QCheckBox(tr("dict.enabled"))
+        self.enabled = Switch(tr("dict.enabled"))
         lay.addWidget(self.enabled)
 
         s = service.settings
@@ -148,7 +149,7 @@ class DictationPage(QWidget):
         lgrid.setVerticalSpacing(2)
         self.lang_checks: dict[str, QCheckBox] = {}
         for i, (code, name) in enumerate(LANGUAGES):
-            cb = QCheckBox(name)
+            cb = Switch(name)
             self.lang_checks[code] = cb
             lgrid.addWidget(cb, i // 3, i % 3)
         lgrid.setColumnStretch(3, 1)
@@ -161,12 +162,12 @@ class DictationPage(QWidget):
         # paste + extras
         out_box = QGroupBox(tr("dict.paste.title"))
         ol = QVBoxLayout(out_box)
-        self.restore_clipboard = QCheckBox(tr("dict.paste.restore"))
-        self.copy_only = QCheckBox(tr("dict.paste.copy_only"))
-        self.live_preview = QCheckBox(tr("dict.paste.live_preview"))
-        self.sounds = QCheckBox(tr("dict.paste.sounds"))
-        self.mute = QCheckBox(tr("dict.paste.mute"))
-        self.clean_up = QCheckBox(tr("dict.cleanup"))
+        self.restore_clipboard = Switch(tr("dict.paste.restore"))
+        self.copy_only = Switch(tr("dict.paste.copy_only"))
+        self.live_preview = Switch(tr("dict.paste.live_preview"))
+        self.sounds = Switch(tr("dict.paste.sounds"))
+        self.mute = Switch(tr("dict.paste.mute"))
+        self.clean_up = Switch(tr("dict.cleanup"))
         for cb in (self.restore_clipboard, self.copy_only, self.live_preview, self.sounds, self.mute, self.clean_up):
             ol.addWidget(cb)
         ol.addWidget(hint(tr("dict.cleanup.hint")))

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.jsonstore import atomic_write_json, load_json
+from ..core.monitoring import tracking
 from .agents import CustomAgent, CustomAgents
 from .common import AutomationError, ListStore, Runner, inline, is_silent, iso, nonce, now, untrusted
 
@@ -376,11 +377,14 @@ class AppHooks:
 
     # --- events ---
     def emit(self, event: str, *, chat: str, title: str = "", messages: list[dict[str, Any]] | None = None,
-             private: bool = False) -> int:
+             private: bool = False, account: str = "", primary: bool = True) -> int:
         """A reaction event happened; returns how many hooks will run (after the 12 s coalescing window)."""
         if event not in EVENTS or event in TRANSFORMS:
             return 0
-        matched = [h for h in self.store.items if h.event == event and not h.paused and h.covers(str(chat), private)]
+        legacy_chat = str(chat)
+        chat = f"{account}:{chat}" if account else legacy_chat
+        matched = [h for h in self.store.items if h.event == event and not h.paused and
+                   (h.covers(chat, private) or (primary and h.chats and legacy_chat in h.chats))]
         if not matched:
             return 0
         fresh: list[dict[str, Any]] = []
@@ -467,6 +471,10 @@ class AppHooks:
             return None
         if not self.runner.ready:
             return 30.0
+        with tracking(self.runner, "hook", hook.id):
+            return await self._process_batch(slot, hook, batch)
+
+    async def _process_batch(self, slot: tuple[int, str], hook: AppHook, batch: _Batch) -> float | None:
         messages, batch.messages = batch.messages, []
         agent = self.agents.find(hook.agent) if hook.agent is not None else None
         question = screen_prompt(hook, agent, batch.title, messages)
@@ -480,6 +488,9 @@ class AppHooks:
                 pass  # no screening model: let the agent decide
         prompt = received_prompt(hook, batch.chat, batch.title, messages)
         key = f"hook-{hook.id}-{int(time.time())}"
+        account, sep, peer = batch.chat.partition(":")
+        if sep and account.isdigit() and peer.lstrip("-").isdigit():
+            key += f":tg:{account}:{peer}"
         try:
             if agent is not None:
                 reply = await self.runner.detached(f"{agent.session_key}-{key}",

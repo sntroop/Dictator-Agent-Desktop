@@ -1,0 +1,5 @@
+name: harness-activity
+version: 1.0.0
+description: Report public tool execution details to the local chat.
+provides_hooks:
+  - post_tool_call

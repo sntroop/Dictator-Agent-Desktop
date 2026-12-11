@@ -1,7 +1,7 @@
 """Where Dictator keeps its files on Windows.
 
 macOS used ~/Library/Application Support/AgentHarness. On Windows everything lives in
-%LOCALAPPDATA%\\Dictator (not roaming: it holds large caches and per-machine secrets).
+%LOCALAPPDATA%\\DictatorLocal (not roaming: it holds large caches and per-machine secrets).
 DICTATOR_HOME overrides it (tests, portable installs).
 """
 from __future__ import annotations
@@ -17,13 +17,7 @@ def default_home() -> Path:
     if override:
         return Path(override)
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    return Path(base) / "Dictator"
-
-
-def agent_home() -> Path:
-    """What `~` means to the native agent's terminal and file tools. Hermes keeps the user's real home for them
-    (HOME when it is set, else USERPROFILE), so the guides' `~/.harness` is `agent_home() / ".harness"`."""
-    return Path(os.environ.get("HOME") or os.environ.get("USERPROFILE") or Path.home())
+    return Path(base) / "DictatorLocal"
 
 
 @dataclass(frozen=True)

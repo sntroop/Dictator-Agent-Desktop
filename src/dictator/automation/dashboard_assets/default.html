@@ -1,0 +1,30 @@
+<style>
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",sans-serif}
+main{max-width:1000px;margin:auto;padding:clamp(16px,4vw,46px)} h1,h2,p{margin:0}
+header{display:flex;align-items:end;justify-content:space-between;gap:16px;margin:0 0 22px}
+h1{font-size:clamp(26px,4.8vw,42px);font-weight:650;line-height:1.08;letter-spacing:-.045em}
+input{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:12px;
+padding:9px 12px;width:145px;max-width:45%}.list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:14px}
+article{background:var(--card);padding:20px;border:1px solid var(--line);border-radius:22px;min-width:0}
+.identity{display:flex;gap:12px;align-items:center}.identity img{width:44px;height:44px;border-radius:50%;object-fit:cover}
+h2{font-size:19px;line-height:1.2;letter-spacing:-.025em;overflow-wrap:anywhere}.peer,small{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.status{display:inline-flex;align-items:center;gap:7px;margin:14px 0;font-weight:600;color:var(--muted);font-size:13px}
+.status:before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.status[data-value=running]{color:#31ad87}.status[data-value=error],.status[data-value=tg_offline]{color:#e68b62}
+dl{border-top:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:7px;margin:0;padding-top:12px;font-size:13px}
+dt{color:var(--muted)}dd{margin:0;font-variant-numeric:tabular-nums}
+.menu{margin-top:14px;padding:12px 14px;border-radius:13px;background:var(--bg);overflow-wrap:anywhere}
+.menu p{white-space:pre-line}.chip{display:inline-block;margin:6px 5px 0 0;color:var(--accent);border:1px solid var(--line);padding:4px 9px;border-radius:8px;font-size:13px}
+summary{cursor:pointer;color:var(--accent);font-weight:600}details{margin-top:14px}details p{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+[hidden]{display:none!important}@media(max-width:440px){header{align-items:start;flex-direction:column}input{max-width:100%;width:100%}}
+</style>
+<main><header><h1 data-text="labels.title"></h1><input type="search" data-search data-placeholder="labels.search" aria-label="Filter"></header>
+<p data-unless="count" data-text="labels.empty"></p><div class="list"><template data-each="monitors">
+<article data-search-item><div class="identity"><img data-if="avatar" data-src="avatar" alt=""><div><h2 data-text="title"></h2><p class="peer" data-text="target"></p></div></div>
+<span class="status" data-state="state" data-text="stateLabel"></span>
+<dl><dt data-text="labels.runs"></dt><dd data-text="runs"></dd><dt data-text="labels.last"></dt><dd data-text="lastDisplay"></dd>
+<dt data-if="next" data-text="labels.next"></dt><dd data-if="next" data-text="next"></dd></dl>
+<section data-if="observed"><small data-text="observed"></small><dl><template data-each="rows"><dt data-text="name"></dt><dd data-text="value"></dd></template></dl></section>
+<template data-each="latestMenu"><div class="menu"><small data-text="seen"></small><p data-text="text"></p><template data-each="buttons"><span class="chip" data-text="label"></span></template></div></template>
+<details data-if="result" data-key="result"><summary data-text="labels.result"></summary><p data-text="result"></p></details>
+</article></template></div></main>

@@ -16,11 +16,12 @@ from PySide6.QtSvg import QSvgRenderer
 _S = 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"'
 
 PATHS: dict[str, str] = {
+    "monitors": f'<rect {_S} x="3" y="4.5" width="18" height="15" rx="3"/><path {_S} d="M14 5v14"/>',
     "menu": f'<path {_S} d="M4 7h16M4 12h16M4 17h16"/>',
     "search": f'<circle {_S} cx="10.5" cy="10.5" r="6"/><path {_S} d="M15 15l5 5"/>',
     "attach": f'<path {_S} d="M20 11.5l-7.6 7.6a5 5 0 0 1-7.1-7.1l8-8a3.4 3.4 0 0 1 4.8 4.8l-8 8a1.7 1.7 0 0 1'
               f'-2.4-2.4l7.3-7.3"/>',
-    "send": '<path fill="currentColor" d="M3.4 20.4 21 12 3.4 3.6l-.1 6.5L15 12 3.3 13.9z"/>',
+    "send": f'<path {_S} d="M12 19V5M5.7 11.2 12 4.8l6.3 6.4"/>',
     "stop": '<rect fill="currentColor" x="7" y="7" width="10" height="10" rx="2"/>',
     "more": '<g fill="currentColor"><circle cx="12" cy="5.5" r="1.8"/><circle cx="12" cy="12" r="1.8"/>'
             '<circle cx="12" cy="18.5" r="1.8"/></g>',
@@ -33,11 +34,21 @@ PATHS: dict[str, str] = {
     "check": f'<path {_S} d="M5 12.5l4.5 4.5L19 7.5"/>',
     "checks": f'<path {_S} d="M2.5 12.5 7 17l9.5-9.5M12.5 16l1 1L23 7.5"/>',
     "pin": f'<path {_S} d="M14.5 3.5l6 6-3 1.5-3.5 3.5.5 4.5-1.5 1.5-4-4-5 5M9 9.5 7.5 8 6 9.5l8.5 8.5"/>',
+    "compose": f'<path {_S} d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M11 14l.7-3.4L18.8 3.5l2 2-7.1 7.2z"/>',
+    "chevron_right": f'<path {_S} d="m9 6 6 6-6 6"/>',
     "down": f'<path {_S} d="M6 9.5l6 6 6-6"/>',
+    "download": f'<path {_S} d="M12 3v12m-5-5 5 5 5-5M4 16v3.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V16"/>',
     "moon": f'<path {_S} d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
     "globe": f'<circle {_S} cx="12" cy="12" r="8.5"/><path {_S} d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5'
              f's-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5S9.5 6.1 12 3.5z"/>',
     "power": f'<path {_S} d="M12 3.5v8M7 6.2a7.5 7.5 0 1 0 10 0"/>',
+    "qr": f'<path {_S} d="M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M15 15h3v3h3v3h-6z"/>',
+    "folder": f'<path {_S} d="M3 7V5.5A1.5 1.5 0 0 1 4.5 4h5l2 3H20a1.5 1.5 0 0 1 1.5 1.5v10A1.5 1.5 0 0 1 20 20H4.5A1.5 1.5 0 0 1 3 18.5z"/>',
+    "folder_add": f'<path {_S} d="M20 10V8a1.5 1.5 0 0 0-1.5-1.5h-7l-2-2h-5A1.5 1.5 0 0 0 3 6v12a1.5 1.5 0 0 0 1.5 1.5h8M18 13v8m-4-4h8"/>',
+    "person": f'<circle {_S} cx="12" cy="8" r="3.5"/><path {_S} d="M4.5 20v-1c0-6.5 15-6.5 15 0v1z"/>',
+    "person_add": f'<circle {_S} cx="9" cy="7.5" r="3.5"/><path {_S} d="M13 14c-5-2-10 0-10 5v1h9m6-7v8m-4-4h8"/>',
+    "more_horizontal": '<g fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/>'
+                       '<circle cx="19" cy="12" r="1.7"/></g>',
     "plus": f'<path {_S} d="M12 5v14M5 12h14"/>',
     "edit": f'<path {_S} d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/>',
     "trash": f'<path {_S} d="M5 7h14M10 7V4.5h4V7M7 7l1 13h8l1-13M10.5 11v5.5M13.5 11v5.5"/>',
@@ -80,16 +91,19 @@ PATHS: dict[str, str] = {
 # UI controls drawn into files for the style sheet (QSS can only reference images by path)
 CONTROLS: dict[str, str] = {
     "toggle_off": '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="20" viewBox="0 0 36 20">'
-                  '<rect x="3" y="5" width="30" height="10" rx="5" fill="{track}"/>'
-                  '<circle cx="10" cy="10" r="8" fill="{knob}" stroke="{ring}" stroke-width="2"/></svg>',
+                  '<rect x="0" y="0" width="36" height="20" rx="10" fill="{track}"/>'
+                  '<circle cx="10" cy="10" r="7.6" fill="{knob}"/></svg>',
     "toggle_on": '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="20" viewBox="0 0 36 20">'
-                 '<rect x="3" y="5" width="30" height="10" rx="5" fill="{track}"/>'
-                 '<circle cx="26" cy="10" r="8" fill="{knob}" stroke="{ring}" stroke-width="2"/></svg>',
+                 '<rect x="0" y="0" width="36" height="20" rx="10" fill="{track}"/>'
+                 '<circle cx="26" cy="10" r="7.6" fill="{knob}"/></svg>',
     "radio_off": '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">'
                  '<circle cx="11" cy="11" r="9" fill="none" stroke="{ring}" stroke-width="2"/></svg>',
     "radio_on": '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 22 22">'
                 '<circle cx="11" cy="11" r="9" fill="none" stroke="{ring}" stroke-width="2"/>'
                 '<circle cx="11" cy="11" r="5" fill="{ring}"/></svg>',
+    "branch_right": '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24">'
+                    '<path fill="none" stroke="{ring}" stroke-width="2.2" stroke-linecap="round" '
+                    'stroke-linejoin="round" d="m9 6 6 6-6 6"/></svg>',
     "chevron": '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24">'
                '<path fill="none" stroke="{ring}" stroke-width="2.6" stroke-linecap="round" '
                'stroke-linejoin="round" d="M6 9.5l6 6 6-6"/></svg>',
@@ -120,6 +134,7 @@ def pixmap(name: str, color: str, size: int = 24, dpr: float = 1.0) -> QPixmap:
     return pm
 
 
+@lru_cache(maxsize=256)
 def icon(name: str, color: str, size: int = 24) -> QIcon:
     ic = QIcon()
     for dpr in (1.0, 1.25, 1.5, 2.0):

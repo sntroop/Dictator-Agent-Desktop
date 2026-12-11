@@ -273,3 +273,66 @@ async def test_watch_that_acts_asks_the_user_once(stack, harness, make_ctx):
     assert on.ok and len(harness.desk.asked) == asked + 3
     empty = await tasks.call("watch_chat", {"chat": "@x", "act": True}, make_ctx())
     assert not empty.ok and "needs instructions" in empty.error
+
+
+async def test_live_dashboard_revisions_avatars_and_run_isolation(stack, harness, make_ctx):
+    from unittest.mock import AsyncMock, Mock
+
+    from dictator.automation.dashboard import DashboardStore
+    from dictator.contracts import ToolResult
+
+    service = stack["tasks"]
+    hub = harness.components["automation"]
+    item = hub.automations.watch("@demo", title="Catalog", report_to="local-1")
+    key = f"automation:{item.id}"
+    ctx = make_ctx()
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWZkAAAAASUVORK5CYII="
+    tg = Mock(call=AsyncMock(return_value=ToolResult(ok=True, result={"data": png})))
+    harness.tool_services["telegram"] = tg
+    source = '<template data-each="monitors"><img data-src="avatar"><b data-text="title"></b></template>'
+    before = await service.call("get_monitor_dashboard", {}, ctx)
+    assert before.ok and before.result["data"]["monitors"][0]["key"] == key
+    args = {"revision": before.result["revision"], "html": source, "avatars": {key: "123:@demo"}}
+    saved = await service.call("save_monitor_dashboard", args, ctx)
+    assert saved.ok and saved.result["revision"] == 1 and not saved.result["avatars_unavailable"]
+    tg.call.assert_awaited_once_with("profile_photo", {"user": "@demo", "account_id": "123"}, ctx)
+    assert DashboardStore(hub.dashboard.path).get()[1:] == (source, {key: {"peer": "123:@demo",
+                                                                          "uri": "data:image/png;base64," + png}})
+    assert not (await service.call("save_monitor_dashboard", args, ctx)).ok
+    sidebar = await service.call("get_monitor_dashboard", {"surface": "sidebar"}, ctx)
+    assert sidebar.ok and sidebar.result["revision"] == 0 and sidebar.result["html"] != source
+    assert sidebar.result["data"]["monitors"][0]["avatar"]
+    compact = {"surface": "sidebar", "revision": 0, "html": "<b data-text=count></b>"}
+    response = await service.call("save_monitor_dashboard", compact, ctx)
+    assert response.ok and response.result["surface"] == "sidebar"
+    reopened = DashboardStore(hub.dashboard.path)
+    assert reopened.sidebar.get()[:2] == (1, compact["html"])
+    assert reopened.get()[:2] == (1, source)
+    assert not (await service.call("save_monitor_dashboard", compact, ctx)).ok
+    assert not (await service.call("save_monitor_dashboard", {**compact, "surface": "typo"}, ctx)).ok
+    assert tg.call.await_count == 1
+    assert not (await service.call("get_monitor_dashboard", {}, make_ctx(source="hook"))).ok
+    assert not (await service.call("save_monitor_dashboard", {**args, "revision": 1}, make_ctx(plan=True))).ok
+    assert not (await service.call("save_monitor_dashboard", {"html": "<script>1</script>", "revision": 1}, ctx)).ok
+
+
+async def test_monitor_observations_are_owned_by_the_active_session_and_restored(stack, harness, make_ctx):
+    from dictator.automation.dashboard import DashboardStore, monitor_payload
+    from dictator.core.monitoring import bind_session, release_session, tracking
+
+    hub = harness.components["automation"]
+    job = hub.automations.schedule("Catalog", "Check catalog", every_minutes=5, report_to="local-1")
+    tasks = stack["tasks"]
+    rows = [{"category": "Store", "name": "Item A", "value": "8 available", "source": "@catalog"}]
+    ctx = make_ctx(session_key=f"automation-{job.id}-1", source="schedule")
+    with tracking(hub.runner, "automation", job.id):
+        run = bind_session(ctx.session_key)
+        try:
+            assert (await tasks.call("publish_monitor_rows", {"rows": rows}, ctx)).ok
+            other = make_ctx(session_key="local-1")
+            assert not (await tasks.call("publish_monitor_rows", {"rows": []}, other)).ok
+        finally:
+            release_session(ctx.session_key, run)
+    assert not (await tasks.call("publish_monitor_rows", {"rows": []}, ctx)).ok
+    assert monitor_payload(harness)["monitors"][0]["rows"] == rows
+    assert DashboardStore(hub.dashboard.path).rows(f"automation:{job.id}")["rows"] == rows

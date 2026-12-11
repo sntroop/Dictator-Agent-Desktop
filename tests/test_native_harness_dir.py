@@ -11,7 +11,6 @@ import pytest
 
 from dictator.cli import installer
 from dictator.core.config import HarnessConfig
-from dictator.core.paths import agent_home
 from dictator.guest import bootstrap as gb
 from dictator.guest.soul import handbook, soul
 
@@ -42,18 +41,47 @@ def runtime(user):
     return NativeRuntime(harness)
 
 
-def test_agent_home_follows_hermes(monkeypatch, tmp_path):
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "profile"))
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    assert agent_home() == tmp_path / "home"                # Hermes keeps HOME when it is set
-    monkeypatch.delenv("HOME")
-    assert agent_home() == tmp_path / "profile"             # else the Windows profile
+def test_first_native_boot_has_time_to_prepare_dependencies(runtime):
+    from dictator.agent.runtime import BOOT_READY_TIMEOUT
+
+    assert runtime.boot_ready_timeout() > BOOT_READY_TIMEOUT
+    runtime.stamp.write_text("{}", encoding="utf-8")
+    assert runtime.boot_ready_timeout() == BOOT_READY_TIMEOUT
+
+
+async def test_installer_rejects_modified_download_and_cache(runtime, monkeypatch):
+    import httpx
+
+    from dictator.agent.native import HERMES_COMMIT, HERMES_TAG
+
+    script = runtime.h.paths.cache / f"hermes-install-{HERMES_TAG}.ps1"
+    script.write_bytes(b"modified cache")
+    requested = []
+
+    def download(request):
+        requested.append(request.url.path)
+        return httpx.Response(200, content=b"modified download")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(download))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        await runtime.install()
+    assert requested == [f"/NousResearch/hermes-agent/{HERMES_COMMIT}/scripts/install.ps1"]
+    assert script.read_bytes() == b"modified cache"
+
+
+def test_fork_keeps_original_harness_files(runtime, user):
+    original = user / ".harness" / "secrets.env"
+    original.parent.mkdir()
+    original.write_text("keep", encoding="utf-8")
+    runtime.write_files()
+    assert original.read_text(encoding="utf-8") == "keep"
+    assert runtime.harness_dir == runtime.h.paths.home / "agent-home" / ".harness"
 
 
 def test_guides_are_where_the_prompts_point(runtime, user):
     runtime.write_files()
-    harness_dir = user / ".harness"
-    assert runtime.harness_dir == harness_dir
+    harness_dir = runtime.harness_dir
     assert (runtime.home / "SOUL.md").read_text(encoding="utf-8") == soul(runtime.h.config)
     assert (harness_dir / "ASSISTANT.md").read_text(encoding="utf-8") == handbook(runtime.h.config)
     assert (harness_dir / "PLUGINS.md").exists()
@@ -70,19 +98,19 @@ def test_secrets_reach_the_agent_at_boot_with_lf(runtime, user):
     requests.provide("GITHUB_TOKEN", "ghp_example'value")
     runtime.h.secrets.set("env:TGCLOUD_TOKEN", "never-for-the-agent")
     runtime.write_files()
-    data = (user / ".harness" / "secrets.env").read_bytes()
+    data = (runtime.harness_dir / "secrets.env").read_bytes()
     assert b"\r" not in data
     assert data == b"export GITHUB_TOKEN='ghp_example'\"'\"'value'\n"       # bash-quoted, host-only names left out
     requests.remove("GITHUB_TOKEN")
     runtime.write_files()
-    assert (user / ".harness" / "secrets.env").read_bytes() == b""
+    assert (runtime.harness_dir / "secrets.env").read_bytes() == b""
 
 
 def test_lockdown_empties_secrets_like_the_container(runtime, user):
     runtime.h.components["secret_requests"].provide("GITHUB_TOKEN", "ghp_example_value")
     runtime.h.config_store.set(lockdown=True)
     runtime.write_files()
-    assert (user / ".harness" / "secrets.env").read_bytes() == b""
+    assert (runtime.harness_dir / "secrets.env").read_bytes() == b""
 
 
 def test_stale_copies_from_the_old_locations_go(runtime, user):
@@ -102,7 +130,7 @@ def test_mcp_servers_write_into_the_agents_harness_dir(runtime, user):
     envs = [json.loads(v) for k, v in settings if k.startswith("mcp_servers.") and k.endswith(".env")]
     assert envs
     for env in envs:
-        assert env["HARNESS_DIR"] == str(user / ".harness")
+        assert env["HARNESS_DIR"] == str(runtime.harness_dir)
         assert env["HOME"] == str(runtime.workspace)            # downloads and previews stay in the workspace
 
 

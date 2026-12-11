@@ -5,6 +5,7 @@ from typing import Any
 
 from ..automation.automations import acting_problem
 from ..automation.common import parse_iso
+from ..automation.dashboard import GUIDE, image_uri, monitor_payload, validate_html
 from ..automation.hooks import EVENTS
 from ..automation.loops import NEXT_TOOL
 from ..automation.missions import CONTACT_STATUSES, KINDS, STATUSES
@@ -16,6 +17,8 @@ AGENT = {"type": "string", "description": "Optional custom agent (name or id) th
 SPEED = {"type": "string", "enum": ["auto", "fast", "deep"],
          "description": "fast: a quick, cheap model for simple jobs; deep: the main model thinking harder; auto "
                         "(default): picked per message."}
+MONITOR_SURFACE = {"type": "string", "enum": ["sidebar", "dashboard"],
+                   "description": "sidebar = right Monitors drawer beside the chat; dashboard = separate full Dashboard (legacy default)."}
 AGENT_REF = {"type": "string", "description": "The agent's name or id."}
 ACT = {"type": "boolean", "description": "true: the watch acts by itself on each new message, doing what the "
                                          "instructions say (e.g. open a posted link in Chrome, download the file and "
@@ -116,6 +119,22 @@ class TasksService(Service):
         tool("list_timers", "Timers that haven't rung yet in this chat, with seconds left."),
         tool("cancel_timer", "Cancel a timer by id.",
              {"id": {"type": "integer", "description": "The timer id from set_timer or list_timers."}}, ["id"]),
+        tool("publish_monitor_rows", "During a running monitor check, record the current observed values for its "
+             "live desktop dashboard. Only call after obtaining the data. Replaces the previous snapshot for this "
+             "monitor; preserve it if a check fails. An observed empty list means the source was checked and empty.",
+             {"rows": {"type": "array", "items": {"type": "object", "properties": {
+                 "name": {"type": "string"}, "value": {"type": "string"}, "category": {"type": "string"},
+                 "source": {"type": "string"}}, "required": ["name", "value"]}}}, ["rows"]),
+        tool("get_monitor_dashboard", "Read the editable HTML, revision, template guide and current observations "
+             "for the selected desktop surface. Read and save the same surface.", {"surface": MONITOR_SURFACE}),
+        tool("save_monitor_dashboard", "Create or edit the live HTML/CSS monitor dashboard in the Dictator window. "
+             "Keep data live with the bindings from get_monitor_dashboard. Return to the same view for later edits.",
+             {"surface": MONITOR_SURFACE, "revision": {"type": "integer", "description": "Revision for this surface."},
+              "html": {"type": "string", "description": "Complete editable HTML/CSS template with live bindings."},
+              "avatars": {"type": "object", "additionalProperties": {"type": "string"},
+                          "description": "Optional real Telegram avatar sources: monitor key -> @username or "
+                                         "accountId:@username. Only request avatars for the relevant monitor."}},
+             ["revision", "html"]),
         tool("list_automations", "Watched chats and scheduled jobs for this user, with their next run, last result "
              "and whether they are paused."),
         tool("remove_automation", "Delete a watch or scheduled job by id.",
@@ -330,6 +349,69 @@ class TasksService(Service):
                                              every_minutes=int_arg(args, "every_minutes"),
                                              report_to=caller_chat(self.h, ctx), agent=self._agent_id(args))
         return {"automation": item.json()}
+
+    async def t_publish_monitor_rows(self, args: dict[str, Any], ctx: ToolContext) -> Any:
+        from ..automation.monitor_data import records
+
+        feed = self.hub.runner.monitor_feed
+        with feed.lock:
+            running = feed.sessions.get(ctx.session_key)
+        if not running or ctx.plan:
+            raise ToolFailure("Only the currently running monitor can record its own observations.")
+        group, number = running[1]
+        keys = {f"{m.key[0]}:{m.key[1]}" for m in records(self.h)}
+        self.hub.dashboard.publish(f"{group}:{number}", args.get("rows"), keys)
+        return {"observed": len(args["rows"])}
+
+    async def t_get_monitor_dashboard(self, args: dict[str, Any], ctx: ToolContext) -> Any:
+        if ctx.source != "chat":
+            raise ToolFailure("Open the dashboard from an owner chat.")
+        surface = args.get("surface", "dashboard")
+        revision, html, _ = self.hub.dashboard.layout(surface).get()
+        data = monitor_payload(self.h, surface=surface)
+        # The desktop receives the complete feed. Send only a recent sample per monitor to the designer.
+        for item in data["monitors"]:
+            item["rows"] = item["rows"][:8]
+            item["menus"] = item["menus"][:2]
+            item["events"] = item["events"][:4]
+        return {"surface": surface, "revision": revision, "html": html, "guide": GUIDE, "data": data}
+
+    async def t_save_monitor_dashboard(self, args: dict[str, Any], ctx: ToolContext) -> Any:
+        if ctx.source != "chat" or ctx.plan:
+            raise ToolFailure("Dashboard edits require an owner chat outside plan mode.")
+        surface = args.get("surface", "dashboard")
+        store = self.hub.dashboard.layout(surface)
+        html, revision = args.get("html"), args.get("revision")
+        validate_html(html)
+        current_revision = store.get()[0]
+        if type(revision) is not int or current_revision != revision:
+            raise ToolFailure("Read the latest dashboard revision first.")
+        avatars = args.get("avatars", {})
+        if not isinstance(avatars, dict) or len(avatars) > 12:
+            raise ToolFailure("Provide at most 12 avatar sources per edit.")
+        images, missing = {}, []
+        if avatars:
+            cached = self.hub.dashboard.avatars(surface)
+            available = {m["key"] for m in monitor_payload(self.h)["monitors"]}
+            service = self.h.tool_services.get("telegram")
+            for key, peer in avatars.items():
+                if key not in available or not isinstance(peer, str) or not 0 < len(peer.strip()) <= 180:
+                    raise ToolFailure("Use a listed monitor key and a Telegram peer for each avatar.")
+                account, sep, name = peer.strip().partition(":")
+                params = {"user": name, "account_id": account} if sep and account.isdigit() else {"user": peer.strip()}
+                try:
+                    photo = await service.call("profile_photo", params, ctx) if service else None
+                except (OSError, TimeoutError):
+                    photo = None
+                uri = image_uri(photo.result) if photo and photo.ok else ""
+                if not uri and (cached.get(key) or {}).get("peer") == peer.strip():
+                    uri = cached[key].get("uri", "")
+                images[key] = {"peer": peer.strip(), "uri": uri}
+                if not uri:
+                    missing.append(key)
+        current = store.save(revision, html, images)
+        return {"revision": current, "saved": True, "surface": surface, "view": "Dictator desktop / Monitors / " + surface,
+                "avatars_unavailable": missing}
 
     async def t_list_automations(self, args: dict[str, Any], ctx: ToolContext) -> Any:
         return {"automations": [a.json() for a in self.hub.automations.all]}

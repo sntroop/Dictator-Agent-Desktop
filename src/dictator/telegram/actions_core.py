@@ -907,10 +907,7 @@ async def switch_account(x: X, p: P) -> Any:
                 break
         else:
             raise TelegramActionError(f"No signed-in account matches {wanted!r}.")
-    return {
-        "current": ex.default_account,
-        "accounts": [{"id": k, "name": a.display, "username": a.username} for k, a in ex.accounts.items()],
-    }
+    return ex.account_inventory()
 
 
 # --- deep links into Telegram Desktop ---------------------------------------------------------------------------------

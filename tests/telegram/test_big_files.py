@@ -89,7 +89,7 @@ async def test_pc_file_a_tool_showed_follows_the_rules(setup, pc_file):
     assert desk.seen == [] and len(client.sent) == 1
     store.change(lambda p: p.applied(["full-access", "off"]))
     await gate.run("send_file", {"chat": "Oilam", "path": str(pc_file), "name": "kino.mp4"}, ctx=ctx())
-    assert [r.key for r in desk.seen] == ["telegram|send_file|peer:-1000000003001"]   # the usual ask, no path key
+    assert [r.key for r in desk.seen] == ["telegram|account=1000|send_file|peer:-1000000003001"]
 
 
 async def test_refused_pc_file_sends_nothing(setup, pc_file):

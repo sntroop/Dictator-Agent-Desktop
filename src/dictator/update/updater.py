@@ -47,7 +47,7 @@ SUMS = "SHA256SUMS.txt"
 SIGNATURE = SUMS + ".sig"
 SETUP_NAME = re.compile(r"^Dictator-Setup-(\d+\.\d+\.\d+)\.exe$")
 STABLE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
-UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0E6F7C-3A0B-4F7E-9C1D-2E5A8D4B7F10}_is1"
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{90E02E79-6101-40F0-A6CB-CCA2B65482D1}_is1"
 
 
 class UpdateError(Exception):

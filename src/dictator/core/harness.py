@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Coroutine, TypeVar
 
 from ..contracts import AgentLink, AssistantMessage, Deliverer, TelegramExecutor, ToolService, Transcriber, TurnService
 from .approvals import ApprovalCenter, RememberedAnswers
+from .chat_projects import ChatProjects
 from .chat_settings import ChatSettings
 from .config import ConfigStore, HarnessConfig
 from .journal import Journal
@@ -39,6 +40,7 @@ class Harness:
         self.config_store = ConfigStore(self.paths)
         self.journal = Journal(self.paths.journal)
         self.secrets = SecretStore(self.paths.secrets, log=lambda m: self.log("secrets", m))
+        self.chat_projects = ChatProjects(self.paths.state_file("chat-projects.json"))
         self.chat_settings = ChatSettings(self.paths.state_file("chat-settings.json"),
                                           seal=lambda: getattr(self.components.get("seal"), "state", None),
                                           log=lambda m: self.log("chat", m))

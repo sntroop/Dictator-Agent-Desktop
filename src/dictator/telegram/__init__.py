@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import Any
 
 from .account import TelegramAccount
+from .accounts import AccountGroup
 from .activity import FILE_NAME as ACTIVITY_FILE
 from .activity import ActivityLog
 from .catalog import CATALOG
@@ -58,22 +59,12 @@ def install(harness: Any, *, client_factory: Any = None) -> TelethonExecutor:
     gate = Gate(harness, executor, store, activity)
     executor.gate = gate
 
-    def ready(acct: TelegramAccount) -> None:
-        executor.accounts = {k: v for k, v in executor.accounts.items() if v is not acct}
-        executor.add_account(acct.key, acct)
-        executor.default_account = acct.key
-
-    def signed_out(acct: TelegramAccount) -> None:
-        executor.accounts = {k: v for k, v in executor.accounts.items() if v is not acct}
-        executor.default_account = next(iter(executor.accounts), None)
-
-    account = TelegramAccount(
-        harness, client_factory=client_factory, permissions=store.load, on_ready=ready, on_signed_out=signed_out
-    )
+    accounts = AccountGroup(harness, executor, client_factory, store.load)
 
     harness.telegram = executor
     harness.register_service(TelegramToolService(harness, gate))
-    harness.components["telegram_account"] = account
+    harness.components["telegram_account"] = accounts.primary
+    harness.components["telegram_accounts"] = accounts
     harness.components["telegram_permissions"] = store
     harness.components["telegram_activity"] = activity
     harness.components["telegram_gate"] = gate
@@ -81,6 +72,6 @@ def install(harness: Any, *, client_factory: Any = None) -> TelethonExecutor:
     handlers = getattr(harness, "command_handlers", None)
     if isinstance(handlers, list):
         handlers.append(make_handler(store))
-    harness.on_startup(account.start)
-    harness.on_shutdown(account.stop)
+    harness.on_startup(accounts.start)
+    harness.on_shutdown(accounts.stop)
     return executor

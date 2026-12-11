@@ -177,6 +177,9 @@ def _anthropic_default(model: str) -> str:
 
 def effort_table(provider_id: str, model: str) -> ModelEfforts | None:
     mid = model.split("/")[-1].lower()
+    if (provider_id in ("openai", "chatgpt", "openrouter") or provider_id.startswith("custom")) and re.fullmatch(
+            r"gpt-6(?:\.\d+)?-terra(?:-\d{4}-\d{2}-\d{2})?", mid):
+        return ModelEfforts.make(["low", "medium", "high"], "")
     if provider_id in LOCAL_PROVIDERS or provider_id.startswith("custom"):
         return UNSUPPORTED
     if provider_id == "anthropic":

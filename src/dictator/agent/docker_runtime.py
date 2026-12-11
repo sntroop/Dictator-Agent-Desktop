@@ -1,8 +1,8 @@
 """DockerRuntime: Hermes in an isolated container (docs/ARCHITECTURE.md, docs/study/01 §5).
 
-  dictator-relay  python:3.12-slim, holds the per-boot proxy tokens, publishes Hermes on 127.0.0.1:<port>
-  dictator-agent  dictator-agent:base, --network none (internet off) or bridge + NET_ADMIN (internet on)
-  dictator-run    named volume shared at /run/harness (AF_UNIX sockets replace vsock)
+  dictator-local-relay  python:3.12-slim, holds the per-boot proxy tokens, publishes Hermes on 127.0.0.1:<port>
+  dictator-local-agent  dictator-local-agent:base, --network none (internet off) or bridge + NET_ADMIN (internet on)
+  dictator-local-run    named volume shared at /run/harness (AF_UNIX sockets replace vsock)
 
 The container's writable layer is the agent's disk; `docker commit` keeps the before-reset copy (7 days).
 """
@@ -21,9 +21,9 @@ from ..core.harness import Harness
 from .docker import Docker, DockerError
 from .runtime import AgentRuntime, free_port
 
-AGENT = "dictator-agent"
-RELAY = "dictator-relay"
-VOLUME = "dictator-run"
+AGENT = "dictator-local-agent"
+RELAY = "dictator-local-relay"
+VOLUME = "dictator-local-run"
 IMAGE_VERSION = "2"
 
 
@@ -123,7 +123,7 @@ class DockerRuntime(AgentRuntime):
 
     async def _create(self, image: str) -> None:
         cfg = self.h.config
-        args = ["create", "--name", AGENT, "--hostname", "dictator-agent", "--init=false",
+        args = ["create", "--name", AGENT, "--hostname", "dictator-local-agent", "--init=false",
                 "-v", f"{VOLUME}:/run/harness", "--cpus", str(cfg.cpus), "--memory", f"{cfg.memoryMB}m",
                 "--memory-swap", f"{int(cfg.memoryMB * 1.5)}m", "--pids-limit", "4096",
                 "--label", "dictator=agent", "--stop-timeout", "20", *(await self._wanted_network()), image]

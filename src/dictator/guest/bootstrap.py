@@ -193,6 +193,9 @@ def bootstrap_script(config: HarnessConfig, agent_api_key: str, *, services: lis
         'mkdir -p "$HOME/.hermes/plugins/harness-context" "$HOME/.hermes/plugins/harness-guard"',
         'fetch harness-context/plugin.yaml "$HOME/.hermes/plugins/harness-context/plugin.yaml"',
         'fetch harness-context/__init__.py "$HOME/.hermes/plugins/harness-context/__init__.py"',
+        'mkdir -p "$HOME/.hermes/plugins/harness-activity"',
+        'fetch harness-activity/plugin.yaml "$HOME/.hermes/plugins/harness-activity/plugin.yaml"',
+        'fetch harness-activity/__init__.py "$HOME/.hermes/plugins/harness-activity/__init__.py"',
         'fetch harness-guard/plugin.yaml "$HOME/.hermes/plugins/harness-guard/plugin.yaml"',
         'fetch harness-guard/__init__.py "$HOME/.hermes/plugins/harness-guard/__init__.py"',
     ]
@@ -208,13 +211,13 @@ def bootstrap_script(config: HarnessConfig, agent_api_key: str, *, services: lis
             'mkdir -p "$HOME/.hermes/plugins/harness-web"',
             'fetch harness-web/plugin.yaml "$HOME/.hermes/plugins/harness-web/plugin.yaml"',
             'fetch harness-web/__init__.py "$HOME/.hermes/plugins/harness-web/__init__.py"',
-            f'"$HOME/.local/bin/hermes" config set plugins.enabled {q("[harness-web, harness-guard, harness-context]")} >/dev/null',
+            f'"$HOME/.local/bin/hermes" config set plugins.enabled {q("[harness-web, harness-guard, harness-context, harness-activity]")} >/dev/null',
             "hermes config set web.backend harness",
         ]
     else:
         lines += [
             'rm -rf "$HOME/.hermes/plugins/harness-web"',
-            f'"$HOME/.local/bin/hermes" config set plugins.enabled {q("[harness-guard, harness-context]")} >/dev/null',
+            f'"$HOME/.local/bin/hermes" config set plugins.enabled {q("[harness-guard, harness-context, harness-activity]")} >/dev/null',
             "hermes config unset web.backend 2>/dev/null || true",
         ]
     wanted = [s for s in SERVICES if services is None or s.id in services]

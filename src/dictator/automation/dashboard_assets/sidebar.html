@@ -1,0 +1,35 @@
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#e8e7e2;background:#1a1b1a;font:14px/1.4 "Segoe UI",sans-serif}
+main{padding:0 14px 16px;overflow-wrap:anywhere}
+article{padding:18px 0;border-bottom:1px solid #3a3c36}
+header{display:flex;gap:10px;align-items:center}header img{width:38px;height:38px;border-radius:9px;object-fit:cover}
+h2,p,dl,dd{margin:0}h2{font-size:17px;line-height:1.18;letter-spacing:-.025em}
+small,dt,time,summary{color:#b3b6ac;font-size:12px}
+.status{display:flex;gap:8px;align-items:center;margin:14px 0 8px}
+.status:before{content:"";width:7px;height:7px;border-radius:50%;background:#b0af9f;flex:none}
+.status[data-value=running]:before,.status[data-value=listening]:before{background:#a6d985}
+.status[data-value=error]:before,.status[data-value=tg_offline]:before{background:#ff947d}
+dl{margin-top:9px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px}
+dd,time{font-variant-numeric:tabular-nums}
+dl.values{margin:14px 0 4px}dl.values dt{color:#ededdf}dl.values dd{color:#cae796}
+details{border-top:1px solid #353731;padding-top:7px;margin-top:11px}summary{cursor:pointer}
+.event{display:flex;align-items:baseline;gap:7px;line-height:1.5}.event time{flex:none}
+.event span{font-size:12px}
+.result{white-space:pre-wrap;margin-top:8px}.empty{padding:18px 0}
+</style>
+<main><p class="empty" data-unless="count" data-text="labels.empty"></p>
+<template data-each="monitors"><article>
+<header><img data-if="avatar" data-src="avatar" alt=""><div>
+<h2 data-text="title"></h2><small data-if="target" data-text="target"></small></div></header>
+<div class="status" data-state="state" data-text="stateLabel"></div>
+<template data-if="latestEvent" data-each="latestEvent"><p class="event"><time data-text="time"></time><span data-text="display"></span></p></template>
+<dl><dt data-text="labels.last"></dt><dd data-text="lastDisplay"></dd>
+<dt data-if="next" data-text="labels.next"></dt><dd data-if="next" data-text="next"></dd></dl>
+<section data-if="observed"><dl class="values"><template data-each="rows">
+<dt data-text="name"></dt><dd data-text="value"></dd></template></dl><time data-text="observed"></time></section>
+<details data-if="result" data-key="result"><summary data-text="labels.result"></summary><p class="result" data-text="resultLabel"></p></details>
+<details data-if="events" data-key="activity"><summary data-text="labels.history"></summary>
+<template data-each="events"><div class="event"><time data-text="time"></time>
+<span data-text="display"></span></div></template></details>
+</article></template></main>

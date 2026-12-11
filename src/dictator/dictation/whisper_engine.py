@@ -79,6 +79,7 @@ def _load_model(config: WhisperConfig, send: Callable[[dict], None]):
         pass
     import ctranslate2
     from faster_whisper import WhisperModel
+    from faster_whisper.utils import download_model
     cuda = False
     try:
         cuda = ctranslate2.get_cuda_device_count() > 0
@@ -94,7 +95,15 @@ def _load_model(config: WhisperConfig, send: Callable[[dict], None]):
     for dev, comp in attempts:
         try:
             name = model_name if dev == device else (config.model if config.model != "auto" else "small")
-            model = WhisperModel(name, device=dev, compute_type=comp, cpu_threads=threads,
+            location = name
+            if not Path(name).is_dir():
+                try:
+                    cached = Path(download_model(name, cache_dir=config.download_root, local_files_only=True))
+                    if all((cached / f).is_file() for f in ("model.bin", "tokenizer.json", "config.json")):
+                        location = str(cached)
+                except FileNotFoundError:
+                    pass  # first use: WhisperModel downloads the selected model into the configured cache
+            model = WhisperModel(location, device=dev, compute_type=comp, cpu_threads=threads,
                                  download_root=config.download_root, local_files_only=config.local_files_only)
             # A tiny warm-up decodes 0.5 s of silence: CUDA DLL problems (cuDNN/cuBLAS) surface here, not later.
             list(model.transcribe(np.zeros(8000, dtype=np.float32), language="en", beam_size=1)[0])

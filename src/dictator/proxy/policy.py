@@ -102,7 +102,7 @@ def apply_effort(effort: str, provider: str, max_tokens: int, efforts: ModelEffo
         return
     if provider == "openrouter":
         obj["reasoning"] = {"effort": effort}
-    elif provider in ("openai", "xai", "chatgpt"):
+    elif provider in ("openai", "xai", "chatgpt") or (provider.startswith("custom") and efforts and efforts.levels):
         obj["reasoning_effort"] = effort
     elif provider == "anthropic":
         if efforts is not None and not efforts.thinking_budget:

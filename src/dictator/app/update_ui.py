@@ -14,7 +14,6 @@ from typing import Any
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -28,6 +27,7 @@ from ..core.harness import Harness
 from . import theme
 from .bridge import Bridge
 from .i18n import tr
+from .motion import Switch
 
 
 def open_web_link(url: QUrl) -> None:
@@ -206,7 +206,7 @@ class UpdatesCard(QWidget):
         lay.addWidget(self.line)
         self.detail = _muted()
         lay.addWidget(self.detail)
-        self.auto = QCheckBox(tr("update.auto"))
+        self.auto = Switch(tr("update.auto"))
         self.auto.setChecked(bool(getattr(h.config, "autoUpdate", True)))
         self.auto.toggled.connect(lambda on: h.config_store.set(autoUpdate=on))
         lay.addWidget(self.auto)
@@ -226,7 +226,7 @@ class UpdatesCard(QWidget):
             self.updater.on_change(lambda st: self.bridge.ui(lambda: self._render_safely(st)))
             self.render(self.updater.status())
         else:
-            self.line.setText(tr("area.unavailable"))
+            self.line.setText(tr("update.local_build"))
             for w in (self.auto, self.check_btn, self.install_btn):
                 w.setVisible(False)
 

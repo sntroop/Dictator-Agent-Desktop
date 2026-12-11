@@ -3,23 +3,27 @@ the composer bar with an attachment strip, and a floating "scroll to bottom" but
 from __future__ import annotations
 
 import datetime as dt
+import math
 import time
 from collections.abc import Callable
+from pathlib import Path
 
-from PySide6.QtCore import QEasingCurve, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFontMetrics,
+    QImage,
     QKeyEvent,
     QPainter,
-    QPainterPath,
     QPaintEvent,
     QPixmap,
     QTextDocument,
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QMenu,
@@ -32,7 +36,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, theme
+from .attachments import MediaTile
 from .i18n import tr
+from .logo import LogoBadge
+from .turn_activity import TurnActivity
 
 BUBBLE_MAX = 560
 GROUP_SECONDS = 300
@@ -66,6 +73,7 @@ def tool_button(name: str, tip: str = "", size: int = 24, box: int = 40) -> QToo
     b.setIconSize(QSize(size, size))
     b.setFixedSize(box, box)
     b.setToolTip(tip)
+    b.setAccessibleName(tip)
     b.setProperty("glyph", name)
     b.setIcon(icons.icon(name, theme.current().muted, size))
     return b
@@ -111,6 +119,9 @@ class Wallpaper(QWidget):
 
     def paintEvent(self, e: QPaintEvent) -> None:  # noqa: N802
         pm = self._pixmap()
+        if not self.isVisible():
+            # A transition can render a hidden page once after hideEvent released its wallpaper.
+            self._cache = None
         r = QRectF(e.rect())
         dpr = pm.devicePixelRatio()
         p = QPainter(self)
@@ -128,20 +139,30 @@ class Pill(QLabel):
         theme.on_change(self, lambda _c: self.restyle())
 
     def restyle(self) -> None:
-        self.setStyleSheet(f"background: {theme.current().service_bg}; color: white; border-radius: 11px;"
-                           "padding: 3px 10px; font-size: 9.5pt; font-weight: 600;")
+        c = theme.current()
+        self.setStyleSheet(f"background: {c.service_bg}; color: {c.text}; border: none;"
+                           "border-radius: 10px; padding: 3px 8px; font-size: 9pt; font-weight: 600;")
 
 
 class Bubble(QWidget):
     """One message: text (Markdown) plus the time (and read checks for own messages) in the corner."""
 
-    def __init__(self, text: str, outgoing: bool, at: float | None, tail: bool = True):
+    def __init__(self, text: str, outgoing: bool, at: float | None, tail: bool = True, *,
+                 files: list[dict] | None = None, uploads: Path | None = None):
         super().__init__()
         self.outgoing, self.tail, self.at = outgoing, tail, at
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(12, 7, 12, 6)
+        if outgoing:
+            lay.setContentsMargins(12, 7, 11, 6)
+        else:
+            lay.setContentsMargins(0, 4, 0, 5)
         lay.setSpacing(0)
+        self.media = [MediaTile(file, uploads, outgoing=outgoing) for file in files or []]
+        for tile in self.media:
+            lay.addWidget(tile)
+        if self.media:
+            lay.setSpacing(4)
         self.label = QLabel()
         self.label.setTextFormat(Qt.TextFormat.MarkdownText)
         self.label.setWordWrap(True)
@@ -149,10 +170,17 @@ class Bubble(QWidget):
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse
                                            | Qt.TextInteractionFlag.LinksAccessibleByMouse)
         self.label.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-        lay.addWidget(self.label)
+        self.caption = QBoxLayout(QBoxLayout.Direction.TopToBottom)
+        self.caption.setContentsMargins(0, 0, 0, 0)
+        self.caption.setSpacing(0)
+        self.caption.addWidget(self.label)
+        lay.addLayout(self.caption)
         self.meta = QLabel()
         self.meta.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-        lay.addWidget(self.meta)
+        self.caption.addWidget(self.meta)
+        if self.outgoing and self.media and not self.media[0].photo.isNull():
+            lay.setContentsMargins(4, 3, 4, 4)
+            self.caption.setContentsMargins(6, 1, 6, 0)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
         self._doc: QTextDocument | None = None
@@ -162,6 +190,7 @@ class Bubble(QWidget):
         self._meta_width = 0
         self.raw = text
         self.label.setText(text or " ")
+        self.label.setVisible(bool(text) or not self.media)
         self.restyle()
         theme.on_change(self, lambda _c: self.restyle())
 
@@ -189,7 +218,7 @@ class Bubble(QWidget):
         """Shrink-wrap: as wide as the longest line (and the time), at most max_width."""
         if max_width is not None:
             self.max_width = max_width
-        limit = getattr(self, "max_width", BUBBLE_MAX) - 24
+        limit = max(24, getattr(self, "max_width", BUBBLE_MAX) - 24)
         doc = self._layout()
         key = (self._doc_key, limit, self._meta_width)
         if key == self._fitted:                    # same text, font and room: nothing moves
@@ -200,7 +229,17 @@ class Bubble(QWidget):
         else:
             doc.setTextWidth(limit)
             ideal = doc.idealWidth()
-        width = min(limit, max(int(ideal) + 4, self._meta_width))
+        media_width = max((tile.preferred_width() for tile in self.media), default=0)
+        width = max(1, min(limit, max(int(ideal) + 4, self._meta_width, media_width)))
+        for tile in self.media:
+            tile.fit(width)
+        inline = (self.outgoing and not self.media and doc.blockCount() == 1
+                  and self._natural + self._meta_width + 12 <= limit)
+        self.caption.setDirection(QBoxLayout.Direction.LeftToRight if inline else QBoxLayout.Direction.TopToBottom)
+        self.caption.setSpacing(6 if inline else 0)
+        if inline:
+            width = max(1, round(self._natural) + 2)
+        self.label.setVisible(bool(self.raw) or not self.media)
         if self.label.width() != width or self.label.minimumWidth() != width:
             self.label.setFixedWidth(width)
         self.label.setMinimumHeight(self.label.heightForWidth(width))
@@ -212,8 +251,7 @@ class Bubble(QWidget):
     def restyle(self) -> None:
         c = theme.current()
         fg = c.bubble_out_text if self.outgoing else c.bubble_in_text
-        self.label.setStyleSheet(f"color: {fg}; background: transparent;")
-        self.label.setFont(theme.font(10.5))
+        self.label.setStyleSheet(f"color: {fg}; background: transparent; font-size: 15px;")
         self.meta.setFont(theme.font(8.5))
         self._meta_width = QFontMetrics(self.meta.font()).horizontalAdvance("00:00 ✓✓") + 8
         tc = c.time_out if self.outgoing else c.time_in
@@ -221,6 +259,10 @@ class Bubble(QWidget):
         if self.outgoing:
             checks = " ✓✓"
         self.meta.setText(f"<span style='color:{tc}; font-size:8.5pt'>{_clock(self.at)}{checks}</span>")
+        self.meta.setVisible(self.outgoing)
+        if not self.outgoing:
+            self.setToolTip(_clock(self.at))
+            self._meta_width = 0
         self.fit()
         self.update()
 
@@ -233,17 +275,14 @@ class Bubble(QWidget):
             QApplication.clipboard().setText(selected or self.raw)
 
     def paintEvent(self, _e: QPaintEvent) -> None:  # noqa: N802
+        if not self.outgoing:
+            return
         c = theme.current()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = theme.bubble_path(rect, self.outgoing, self.tail)
-        if not c.night:
-            shadow = QPainterPath(path)
-            shadow.translate(0, 1)
-            p.fillPath(shadow, QColor(0, 0, 0, 22))
-        p.fillPath(path, QColor(c.bubble_out if self.outgoing else c.bubble_in))
-        p.end()
+        path = theme.bubble_path(rect, True, self.tail)
+        p.fillPath(path, QColor(c.bubble_out))
 
 
 class TypingBubble(QWidget):
@@ -252,45 +291,55 @@ class TypingBubble(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setFixedSize(64, 36)
-        self.phase = 0
-        self.timer = QTimer(self, interval=120)
-        self.timer.timeout.connect(self._tick)
-        self.timer.start()
+        self.timer = QTimer(self, interval=32)
+        self.timer.timeout.connect(self.update)
+        self.started = 0.0
 
-    def _tick(self) -> None:
-        self.phase = (self.phase + 1) % 12
-        self.update()
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.started = time.monotonic()
+        if not theme.reduced_motion():
+            self.timer.start()
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     def paintEvent(self, _e: QPaintEvent) -> None:  # noqa: N802
         c = theme.current()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.fillPath(theme.bubble_path(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), False, True),
-                   QColor(c.bubble_in))
+        phase = (time.monotonic() - self.started) / 1.18
         for i in range(3):
-            lit = (self.phase // 3) % 3 == i
-            color = QColor(c.accent if lit else c.time_in)
+            pulse = max(0.0, math.sin(math.tau * (phase - i * 0.14))) if self.timer.isActive() else 0.0
+            color = QColor(c.time_in)
+            color.setAlphaF(0.65 + 0.35 * pulse)
             p.setBrush(color)
             p.setPen(Qt.PenStyle.NoPen)
-            p.drawEllipse(QRectF(19 + i * 10, 15, 6.5, 6.5))
+            size = 6.5 + 1.4 * pulse
+            p.drawEllipse(QRectF(22 + i * 10 - size / 2, 18 - size / 2 - 2.5 * pulse, size, size))
         p.end()
 
 
-class EmptyCard(QLabel):
+class EmptyCard(QFrame):
     def __init__(self) -> None:
         super().__init__()
-        self.setWordWrap(True)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setFixedWidth(280)
+        self.setObjectName("EmptyChat")
+        self.setFixedWidth(250)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Maximum)
-        self.restyle()
-        theme.on_change(self, lambda _c: self.restyle())
-
-    def restyle(self) -> None:
-        self.setText(f"<div style='font-size:11pt; font-weight:600'>{tr('chat.empty.title')}</div>"
-                     f"<div style='margin-top:6px'>{tr('chat.empty.text')}</div>")
-        self.setStyleSheet(f"background: {theme.current().service_bg}; color: white; border-radius: 16px;"
-                           "padding: 18px 20px;")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 21, 20, 20)
+        layout.setSpacing(9)
+        layout.addWidget(LogoBadge(48), 0, Qt.AlignmentFlag.AlignCenter)
+        title = QLabel(tr("chat.empty.title"))
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("font-size: 17px; font-weight: 600;")
+        layout.addWidget(title)
+        hint = QLabel(tr("chat.empty.text"))
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(hint)
 
 
 class _Row(QWidget):
@@ -315,14 +364,52 @@ class _Row(QWidget):
             lay.addStretch()
 
 
+class HistoryPreview(QWidget):
+    """Keep the visible message rows aligned while the live scroll area changes width."""
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.frame = view.scroll.viewport().grab()
+        self.original_width = view.width()
+        self.column_limit = view.column.maximumWidth()
+        self.bands = []
+        self.anchor = None
+        rows = [(role, row) for role, row, _ in view.rows]
+        if view.live_row is not None:
+            rows.append(("in", view.live_row))
+        if view.empty is not None:
+            rows.append(("chip", view.empty))
+        for role, row in rows:
+            y = row.mapTo(view.scroll.viewport(), QPoint()).y()
+            if y < view.height() and y + row.height() > 0:
+                self.bands.append((role, y, row.height()))
+                if self.anchor is None:
+                    self.anchor = row, y
+        self.setGeometry(view.rect())
+
+    def paintEvent(self, event):  # noqa: N802
+        p = QPainter(self)
+        old = min(self.original_width - 24, self.column_limit)
+        new = min(self.width() - 24, self.column_limit)
+        left = (self.width() - self.original_width - new + old) / 2
+        for role, y, height in self.bands:
+            shift = new - old
+            dx = left + (shift if role == "out" else shift / 2 if role == "chip" else 0)
+            p.setClipRect(0, y, self.width(), height)
+            p.drawPixmap(round(dx), 0, self.frame)
+
+
 class MessageView(QWidget):
     """Wallpaper + scrolling column of messages, centred at most 720 px wide, with a scroll-to-bottom button."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, shared_background: bool = False, uploads: Path | None = None) -> None:
         super().__init__()
+        self.uploads = uploads
+        self._preview = None
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        self.wall = Wallpaper()
+        self.wall = QWidget() if shared_background else Wallpaper()
         outer.addWidget(self.wall)
         wl = QVBoxLayout(self.wall)
         wl.setContentsMargins(0, 0, 0, 0)
@@ -346,13 +433,15 @@ class MessageView(QWidget):
         self.lay = QVBoxLayout(self.column)
         self.lay.setContentsMargins(0, 10, 0, 12)
         self.lay.setSpacing(0)
-        self.lay.addStretch()
+        self.lay.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.lay.addSpacing(0)  # stable leading item for history trimming
         self.scroll.setWidget(holder)
         self.rows: list[tuple[str, QWidget, Bubble | None]] = []    # (role, row, bubble)
         self.last_at: float | None = None
         self.live: Bubble | None = None
         self.live_row: QWidget | None = None
         self.empty: QWidget | None = None
+        self.activity: TurnActivity | None = None
         self.down = tool_button("down", tr("chat.down"), 26, 44)
         self.down.setParent(self.wall)
         self.down.hide()
@@ -370,6 +459,7 @@ class MessageView(QWidget):
         while self.lay.count() > 1:
             _discard(self.lay.takeAt(1).widget())
         self.rows, self.last_at, self.live, self.live_row, self.empty = [], None, None, None, None
+        self.activity = None
 
     def set_messages(self, messages: list[dict]) -> None:
         self.clear()
@@ -383,7 +473,7 @@ class MessageView(QWidget):
     def _show_empty(self) -> None:
         if self.empty is None:
             self.empty = _Row(EmptyCard(), False, center=True)
-            self.lay.addSpacing(0)
+            self.lay.addStretch()
             self.lay.addWidget(self.empty)
             self.lay.addStretch()
 
@@ -394,7 +484,7 @@ class MessageView(QWidget):
                 _discard(self.lay.takeAt(i).widget())
             self.empty = None
 
-    def add(self, message: dict, scroll: bool = True) -> Bubble:
+    def add(self, message: dict, scroll: bool = True, *, animate: bool = True) -> Bubble:
         self._drop_empty()
         role = "out" if message.get("role") == "user" else "in"
         at = message.get("at") or time.time()
@@ -408,17 +498,58 @@ class MessageView(QWidget):
             and at - self.last_at < GROUP_SECONDS
         if same and self.rows[-1][2] is not None:
             self.rows[-1][2].set_tail(False)
-        self.lay.addSpacing(3 if same else 9)
-        bubble = Bubble(str(message.get("text", "")), role == "out", at)
+        self.lay.addSpacing(4 if same else 12)
+        bubble = Bubble(str(message.get("text", "")), role == "out", at,
+                        files=message.get("attachments"), uploads=self.uploads)
         row = _Row(bubble, role == "out")
         self.lay.addWidget(row)
         self.rows.append((role, row, bubble))
+        if message.get("steps"):
+            self._activity_row(message["steps"], live=False)
         self.last_at = at
         self._fit(bubble)
         if scroll:
             self._stick = self._stick or role == "out"
+            if animate:
+                self._reveal(bubble)
         self._trim()
         return bubble
+
+    def _activity_row(self, steps, live):
+        panel = TurnActivity(steps, live=live)
+        self.lay.addWidget(panel)
+        self.rows.append(("activity", panel, None))
+        return panel
+
+    def show_activity(self, steps, phase):
+        if self.activity is None:
+            self.activity = self._activity_row(steps, live=True)
+        self.activity.refresh(steps, phase)
+
+    def finish_activity(self, steps):
+        panel, self.activity = self.activity, None
+        if panel is None:
+            return
+        if steps:
+            panel.refresh(steps)
+        else:
+            self.rows.remove(("activity", panel, None))
+            self.lay.removeWidget(panel)
+            _discard(panel)
+
+    def _reveal(self, bubble: Bubble) -> None:
+        if not self._stick or not self.isVisible() or theme.reduced_motion():
+            return
+        effect = QGraphicsOpacityEffect(bubble)
+        effect.setOpacity(0.3)
+        bubble.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", bubble)
+        animation.setDuration(190)
+        animation.setStartValue(0.3)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.finished.connect(lambda: bubble.setGraphicsEffect(None))
+        animation.start(QPropertyAnimation.DeletionPolicy.DeleteWhenStopped)
 
     def _trim(self) -> None:
         """Drop the oldest bubbles above MAX_BUBBLES (a chat open for days kept thousands, each re-fitted on every
@@ -436,6 +567,10 @@ class MessageView(QWidget):
                         break
             if bubble is not None:
                 extra -= 1
+        if self.rows and self.rows[0][0] == "activity":
+            _role, orphan, _bubble = self.rows.pop(0)
+            self.lay.removeWidget(orphan)
+            _discard(orphan)
         first = self.rows[0][2] if self.rows else None
         if first is not None:                                 # the oldest day left keeps its chip
             chip = _Row(Pill(_day_label(first.at or time.time())), False, center=True)
@@ -465,6 +600,7 @@ class MessageView(QWidget):
             self.live_row = _Row(self.live, False)
             self.lay.addWidget(self.live_row)
             self._fit(self.live)
+            self._reveal(self.live)
         else:
             self.live.set_text(text)
 
@@ -474,16 +610,50 @@ class MessageView(QWidget):
         # got narrower it still reported the old width and the bubbles were cut off at the right edge
         room = self.scroll.viewport().width() - 24                     # holder margins 12 + 12
         width = min(self.column.maximumWidth(), room) if room > 0 else (self.width() or 700)
-        bubble.fit(min(BUBBLE_MAX, max(220, int(width * 0.78))))
+        room = max(48, width - 20)
+        bubble.fit(min(room, 650, int(width * .88)) if bubble.outgoing else room)
+
+    def freeze_layout(self):
+        if self._preview is None and self.isVisible():
+            self._preview = HistoryPreview(self)
+            self.scroll.hide()
+            self._preview.show()
+            self._preview.raise_()
+
+    def thaw_layout(self):
+        if self._preview is None:
+            return
+        preview, self._preview = self._preview, None
+        anchor = preview.anchor if not self._stick else None
+        self.scroll.show()
+        self._refit()
+        preview.hide()
+        preview.deleteLater()
+        def restore():
+            if self._preview is not None:
+                return
+            if self._stick:
+                self.scroll_to_bottom()
+            elif anchor and any(row is anchor[0] for _, row, _ in self.rows):
+                row, y = anchor
+                bar = self.scroll.verticalScrollBar()
+                bar.setValue(bar.value() + row.mapTo(self.scroll.viewport(), QPoint()).y() - y)
+        QTimer.singleShot(0, self, restore)
 
     def resizeEvent(self, e) -> None:  # noqa: N802
         super().resizeEvent(e)
+        if self._preview is not None:
+            self._preview.setGeometry(self.rect())
+        else:
+            self._refit()
+        self.down.move(self.wall.width() - self.down.width() - 18, self.wall.height() - self.down.height() - 14)
+
+    def _refit(self):
         for _role, _row, bubble in self.rows:
             if bubble is not None:
                 self._fit(bubble)
         if self.live is not None:
             self._fit(self.live)
-        self.down.move(self.wall.width() - self.down.width() - 18, self.wall.height() - self.down.height() - 14)
 
     def _restyle_down(self) -> None:
         c = theme.current()
@@ -522,6 +692,7 @@ class Composer(QPlainTextEdit):
 
     send = Signal()
     files = Signal(list)
+    photo = Signal(QImage)
 
     def __init__(self) -> None:
         super().__init__()
@@ -538,7 +709,7 @@ class Composer(QPlainTextEdit):
         lines = int(self.document().size().height())
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if lines > 8
                                         else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setFixedHeight(max(1, min(8, lines)) * fm.lineSpacing() + 30)
+        self.setFixedHeight(max(40, min(8, lines) * fm.lineSpacing() + 17))
 
     def keyPressEvent(self, e: QKeyEvent) -> None:  # noqa: N802
         if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
@@ -546,9 +717,17 @@ class Composer(QPlainTextEdit):
             return
         super().keyPressEvent(e)
 
+    def canInsertFromMimeData(self, source) -> bool:  # noqa: N802
+        local_files = source.hasUrls() and all(u.isLocalFile() for u in source.urls())
+        return local_files or source.hasImage() or super().canInsertFromMimeData(source)
+
     def insertFromMimeData(self, source) -> None:  # noqa: N802
         if source.hasUrls() and all(u.isLocalFile() for u in source.urls()):
             self.files.emit([u.toLocalFile() for u in source.urls()])
+            return
+        if source.hasImage():
+            image = source.imageData()
+            self.photo.emit(image.toImage() if isinstance(image, QPixmap) else QImage(image))
             return
         super().insertFromMimeData(source)
 
@@ -556,43 +735,53 @@ class Composer(QPlainTextEdit):
 class AttachStrip(QWidget):
     """The bar above the composer listing files waiting to be sent."""
 
-    cleared = Signal()
+    removed = Signal(object)
 
-    def __init__(self) -> None:
+    def __init__(self, folder: Path) -> None:
         super().__init__()
-        self.setObjectName("InputBar")
+        self.folder = folder
+        self.setObjectName("AttachStrip")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 6, 8, 2)
-        self.glyph = QLabel()
-        lay.addWidget(self.glyph)
-        col = QVBoxLayout()
-        col.setSpacing(0)
-        self.title = QLabel()
-        self.title.setObjectName("Caption")
-        self.names = QLabel()
-        self.names.setObjectName("Muted")
-        col.addWidget(self.title)
-        col.addWidget(self.names)
-        lay.addLayout(col, 1)
-        self.close = tool_button("close", tr("btn.remove"), 20, 34)
-        self.close.clicked.connect(self.cleared.emit)
-        lay.addWidget(self.close)
+        lay.setContentsMargins(10, 6, 10, 6)
+        self.scroll = QScrollArea()
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        self.scroll.viewport().setAutoFillBackground(False)
+        holder = QWidget()
+        self.row = QHBoxLayout(holder)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.row.setSpacing(6)
+        self.row.addStretch()
+        self.tiles: list[MediaTile] = []
+        self.scroll.setWidget(holder)
+        self.scroll.setFixedHeight(80)
+        lay.addWidget(self.scroll, 1)
+        self.review = tool_button("more", tr("attachment.preview"), 20, 32)
+        lay.addWidget(self.review)
         self.hide()
-        theme.on_change(self, lambda _c: self._icons())
-        self._icons()
 
-    def _icons(self) -> None:
-        self.glyph.setPixmap(icons.pixmap("file", theme.current().accent, 26, self.devicePixelRatioF() or 1.0))
-        recolor(self.close)
-
-    def show_files(self, names: list[str]) -> None:
-        if not names:
-            self.hide()
-            return
-        self.title.setText(tr("chat.files", n=len(names)))
-        fm = QFontMetrics(self.names.font())
-        self.names.setText(fm.elidedText(", ".join(names), Qt.TextElideMode.ElideRight, max(200, self.width() - 120)))
-        self.show()
+    def show_files(self, files: list[dict]) -> None:
+        for tile in self.tiles.copy():
+            if not any(tile.file is f for f in files):
+                self.row.removeWidget(tile)
+                self.tiles.remove(tile)
+                _discard(tile)
+        for file in files:
+            if any(tile.file is file for tile in self.tiles):
+                continue
+            tile = MediaTile(file, self.folder, draft=True)
+            remove = tool_button("close", tr("btn.remove") + " · " + tile.name, 12, 22)
+            remove.setParent(tile)
+            remove.setStyleSheet("QToolButton { background: rgba(16,23,36,210); border-radius: 11px; padding: 0; }")
+            recolor(remove, "#ffffff")
+            remove.move(tile.width() - 25, 3)
+            remove.clicked.connect(lambda _=False, f=file: self.removed.emit(f))
+            self.row.insertWidget(len(self.tiles), tile)
+            self.tiles.append(tile)
+        self.setVisible(bool(files))
 
 
 class InputBar(QWidget):
@@ -601,19 +790,41 @@ class InputBar(QWidget):
     def __init__(self, on_send: Callable[[], None], on_attach: Callable[[], None]):
         super().__init__()
         self.setObjectName("InputBar")
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 2, 8, 2)
-        lay.setSpacing(2)
-        self.attach = tool_button("attach", tr("btn.attach"), 25, 44)
-        self.attach.clicked.connect(on_attach)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 3, 10, 6)
+        lay.setSpacing(1)
         self.input = Composer()
-        self.send_btn = tool_button("send", tr("btn.send"), 26, 44)
+        lay.addWidget(self.input)
+        self.controls = QHBoxLayout()
+        self.controls.setContentsMargins(0, 0, 0, 0)
+        self.controls.setSpacing(4)
+        lay.addLayout(self.controls)
+        self.attach = tool_button("attach", tr("btn.attach"), 21, 30)
+        self.attach.setObjectName("AttachButton")
+        self.attach.clicked.connect(on_attach)
+        self.controls.addWidget(self.attach)
+        self.controls.addStretch()
+        self.voice_cancel = tool_button("close", tr("btn.cancel"), 15, 26)
+        self.voice_cancel.hide()
+        self.controls.addWidget(self.voice_cancel)
+        self.mic = tool_button("mic", tr("voice.start"), 21, 30)
+        self.mic.setObjectName("ChatMic")
+        self.controls.addWidget(self.mic)
+        self.voice_note = QLabel()
+        self.voice_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.voice_note.setObjectName("Muted")
+        self.voice_note.setWordWrap(True)
+        self.voice_note.hide()
+        lay.insertWidget(1, self.voice_note)
+        self.voice_state = ""
+        self.send_btn = tool_button("send", tr("btn.send"), 19, 30)
+        self.send_btn.setObjectName("SendButton")
         self.send_btn.clicked.connect(on_send)
         self.input.send.connect(on_send)
-        lay.addWidget(self.attach, 0, Qt.AlignmentFlag.AlignBottom)
-        lay.addWidget(self.input, 1, Qt.AlignmentFlag.AlignBottom)
-        lay.addWidget(self.send_btn, 0, Qt.AlignmentFlag.AlignBottom)
+        self.controls.addWidget(self.send_btn)
         self.busy = False
+        self.has_files = False
         self._look: tuple = ()
         self.input.textChanged.connect(self._typed)
         theme.on_change(self, lambda _c: self.refresh(force=True))
@@ -623,27 +834,46 @@ class InputBar(QWidget):
         self.busy = busy
         self.refresh()
 
+    def voice_status(self, state, note=""):
+        self.voice_state = state
+        self.voice_note.setText(note)
+        self.voice_note.setVisible(bool(note))
+        self.refresh(force=True)
+
     def _typed(self) -> None:
         """Every key press lands here: only an empty <-> non-empty change recolours the send button."""
         if self.busy:
             return
-        has_text = bool(self.input.toPlainText().strip())
+        has_text = self.has_files or bool(self.input.toPlainText().strip())
         if self._look and self._look[1] == has_text:
             return
         self.refresh()
 
     def refresh(self, force: bool = False) -> None:
         c = theme.current()
-        look = (self.busy, bool(self.input.toPlainText().strip()), c.night)
+        look = (self.busy, self.has_files or bool(self.input.toPlainText().strip()), c.night)
         if look == self._look and not force:
             return
         self._look = look
-        recolor(self.attach)
+        recolor(self.attach, c.text)
+        self.send_btn.setVisible(bool(self.busy or look[1]))
+        self.send_btn.setEnabled(not self.voice_state)
+        self.mic.setVisible(not self.busy)
+        self.mic.setEnabled(self.voice_state in ("", "recording"))
+        recording = self.voice_state == "recording"
+        self.mic.setProperty("glyph", "stop" if recording else "mic")
+        self.mic.setToolTip(tr("voice.finish" if recording else "voice.start"))
+        self.mic.setAccessibleName(self.mic.toolTip())
+        recolor(self.mic, c.danger if recording else c.text)
+        recolor(self.voice_cancel, c.muted)
+        self.voice_cancel.setVisible(bool(self.voice_state))
+        theme.mark(self.send_btn, idle=not (self.busy or look[1]))
         if self.busy:
             self.send_btn.setProperty("glyph", "stop")
             self.send_btn.setToolTip(tr("btn.stop"))
-            recolor(self.send_btn, c.danger)
+            recolor(self.send_btn, "#ffffff")
         else:
             self.send_btn.setProperty("glyph", "send")
             self.send_btn.setToolTip(tr("btn.send"))
-            recolor(self.send_btn, c.accent if self.input.toPlainText().strip() else c.muted)
+            recolor(self.send_btn, "#ffffff" if look[1] else c.muted)
+        self.send_btn.setAccessibleName(self.send_btn.toolTip())

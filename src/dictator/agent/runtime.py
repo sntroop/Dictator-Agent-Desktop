@@ -16,6 +16,7 @@ import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 
+from ..app.i18n import tr
 from ..core.harness import Harness
 from ..guest.bootstrap import bootstrap_script
 from ..guest.provider import GuestFileSet
@@ -113,39 +114,43 @@ class AgentRuntime(ABC):
             raise RuntimeError("the proxy is not installed")
         return proxy
 
+    def boot_ready_timeout(self) -> int:
+        return BOOT_READY_TIMEOUT
+
     async def start(self) -> bool:
         if self.h.status.phase in ("starting", "ready"):
             return True
         self._stopping = False
         if not await self.installed():
-            self.h.set_status("provisioning", "Agentning kompyuteri tayyorlanmoqda…")
+            self.h.set_status("provisioning", tr("runtime.provision"))
             try:
                 await self.install()
             except Exception as e:
-                self.h.set_status("failed", f"O'rnatish muvaffaqiyatsiz: {e}")
+                self.h.set_status("failed", tr("runtime.install_failed", error=e))
                 self.h.log("runtime", f"install failed: {e!r}")
                 return False
         link = self.h.agent_link
         for attempt in range(1, BOOT_RESTARTS + 2):
+            timeout = self.boot_ready_timeout()
             self.api_key = random_key()
             self.api_port = None
-            self.h.set_status("starting", "Agent ishga tushmoqda…")
+            self.h.set_status("starting", tr("runtime.boot", attempt=attempt, total=BOOT_RESTARTS + 1))
             self.marker.write_text(f"booting {attempt} {self.mode} {int(time.time())}\n", encoding="utf-8")
             try:
                 await self._boot()
             except Exception as e:
                 self.h.log("runtime", f"boot failed: {e!r}")
-                self.h.set_status("failed", f"Agent ishga tushmadi: {e}")
+                self.h.set_status("failed", tr("runtime.boot_failed", error=e))
                 return False
-            if link is not None and await link.wait_ready(BOOT_READY_TIMEOUT):
+            if link is not None and await link.wait_ready(timeout):
                 self.marker.write_text("ready\n", encoding="utf-8")
-                self.h.set_status("ready", "Agent tayyor")
+                self.h.set_status("ready", "")
                 self.h.log("runtime", f"agent ready ({self.mode}) on 127.0.0.1:{self.api_port}")
                 self._watch = asyncio.create_task(self._health_watch())
                 return True
-            self.h.log("runtime", f"agent did not answer within {BOOT_READY_TIMEOUT} s (attempt {attempt})")
+            self.h.log("runtime", f"agent did not answer within {timeout} s (attempt {attempt})")
             await self._halt()
-        self.h.set_status("failed", "Agent javob bermadi. Jurnalni tekshiring.")
+        self.h.set_status("failed", tr("runtime.timeout"))
         return False
 
     async def stop(self) -> None:
@@ -154,7 +159,7 @@ class AgentRuntime(ABC):
             self._watch.cancel()
             self._watch = None
         if self.h.status.phase in ("ready", "starting", "failed"):
-            self.h.set_status("stopping", "To'xtatilmoqda…")
+            self.h.set_status("stopping", "")
         try:
             await self._halt()
         finally:
@@ -173,12 +178,12 @@ class AgentRuntime(ABC):
             ok = link is not None and await link.ready()
             if ok:
                 if self._failures >= HEALTH_SLOW:
-                    self.h.set_status("ready", "Agent tayyor")
+                    self.h.set_status("ready", "")
                 self._failures = 0
                 continue
             self._failures += 1
             if self._failures == HEALTH_SLOW:
-                self.h.set_status("ready", "Agent javob bermayapti…")
+                self.h.set_status("ready", tr("runtime.slow"))
             if self._failures >= HEALTH_RESTART:
                 self.h.log("runtime", "agent stopped answering; restarting")
                 self._failures = 0

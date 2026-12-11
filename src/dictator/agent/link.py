@@ -44,6 +44,8 @@ def parse_sse(lines: list[str]) -> AgentEvent | None:
         return AgentEvent(type="tool", data=data)
     if event == "hermes.status":
         return AgentEvent(type="status", data=data, text=str(data.get("text", "")))
+    if event == "approval.request":
+        return AgentEvent(type="status", data={"kind": "approval"})
     if event:
         return None  # unknown named events are ignored, as upstream
     if isinstance(data, dict) and "error" in data:

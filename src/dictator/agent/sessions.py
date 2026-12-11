@@ -25,6 +25,8 @@ MAX_TASK_SESSIONS = 100     # on disk: background tasks (50 are kept in tasks.js
 
 
 def chat_session_key(chat: str, agent: str | None = None) -> str:
+    if re.fullmatch(r"agent-\d+-\d+", chat):
+        return chat
     return f"agent-{agent}-chat-{chat}" if agent else f"telegram-chat-{chat}"
 
 
@@ -101,6 +103,20 @@ class AgentSessions:
                 _pruned(d["sessions"])
             self.store.update(change)
         return old
+
+    def align_project(self, key: str, scope: str) -> None:
+        """A resumed model session may contain excerpts from a previous project membership."""
+        if self._data().get("project_scopes", {}).get(key, "") == scope:
+            return
+
+        def change(data: dict) -> None:
+            data["sessions"].pop(key, None)
+            scopes = data.setdefault("project_scopes", {})
+            if scope:
+                scopes[key] = scope
+            else:
+                scopes.pop(key, None)
+        self.store.update(change)
 
     def ensure_generation(self, generation: str) -> bool:
         """Reset every session when the tool catalog changed. Returns True if it reset."""

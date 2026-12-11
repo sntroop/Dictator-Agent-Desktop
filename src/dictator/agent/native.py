@@ -1,6 +1,6 @@
 """NativeRuntime: Hermes Agent running on Windows itself (the default "full control" mode).
 
-- Installed with Hermes' official install.ps1 (pinned release) into %LOCALAPPDATA%\\Dictator\\hermes, running only
+- Installed with Hermes' official install.ps1 (pinned release) into %LOCALAPPDATA%\\DictatorLocal\\hermes, running only
   the runtime stages (prerequisites, repository, venv, python-deps, config) so the user's PATH and Start menu are
   untouched and a Hermes the user installed themselves is never affected.
 - Configured each boot by applying the same settings upstream's bootstrap.sh applies, in ONE Hermes Python
@@ -8,11 +8,8 @@
 - `hermes gateway run` is a child process in a Windows Job Object (it dies with Dictator), listening on
   127.0.0.1:<random port> with a per-boot API key. MCP servers (harness_mcp.py) and the Hermes plugins reach the
   proxy with HARNESS_URL + HARNESS_TOKEN; the model api_key is the same per-boot token.
-- The agent's terminal (Git Bash) and file tools keep the user's real home, so the `~/.harness` its SOUL, handbook,
-  tool texts and plugin scripts name is `core.paths.agent_home() / ".harness"`: the guides, secrets.env (written at
-  boot like bootstrap.sh's fetch, then by harness_mcp.py from tool replies, via HARNESS_DIR) and plugin guides live
-  there. It is outside Dictator's folder on purpose: the guard treats that folder as private and protected, so
-  reading the handbook or sourcing secrets.env there would not behave as it does in the container.
+- The native gateway uses a per-profile home for shell expansion, guides and agent-provided secrets.
+  MCP tools use the separate workspace for downloads and HARNESS_DIR for their guides.
 """
 from __future__ import annotations
 
@@ -28,15 +25,16 @@ import sys
 import time
 from pathlib import Path
 
+from ..app.i18n import tr
 from ..core.harness import Harness
 from ..core.jsonstore import atomic_write_bytes, atomic_write_json, load_json
-from ..core.paths import agent_home
 from ..guest import bootstrap as gb
 from ..guest.provider import native_patch
 from .runtime import AgentRuntime, free_port
 
 HERMES_TAG = "v0.23.6"
 HERMES_COMMIT = "a6d60eda2aa6d0bf59189a79647ca8e35600a141"
+HERMES_INSTALLER_SHA256 = "956ffc4d1268ea470bfbbd610666fa3190caaeb7ccd1395a05ee33832775dca5"
 INSTALL_STAGES = ["prerequisites", "repository", "venv", "python-deps", "config"]
 STOP_GRACE = 20
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -117,7 +115,7 @@ class NativeRuntime(AgentRuntime):
     @property
     def harness_dir(self) -> Path:
         """`~/.harness` as the agent sees it (guides, secrets.env, plugin guides)."""
-        return agent_home() / ".harness"
+        return self.h.paths.home / "agent-home" / ".harness"
 
     # ------------------------------------------------------------------ install
     @property
@@ -149,20 +147,27 @@ class NativeRuntime(AgentRuntime):
         import httpx
 
         script = self.h.paths.cache / f"hermes-install-{HERMES_TAG}.ps1"
-        if not script.exists():
-            url = f"https://raw.githubusercontent.com/NousResearch/hermes-agent/{HERMES_TAG}/scripts/install.ps1"
+        if not script.exists() or hashlib.sha256(script.read_bytes()).hexdigest() != HERMES_INSTALLER_SHA256:
+            url = f"https://raw.githubusercontent.com/NousResearch/hermes-agent/{HERMES_COMMIT}/scripts/install.ps1"
             async with httpx.AsyncClient(verify=ssl.create_default_context(), timeout=60) as c:
                 r = await c.get(url)
                 r.raise_for_status()
+                if hashlib.sha256(r.content).hexdigest() != HERMES_INSTALLER_SHA256:
+                    raise RuntimeError(f"Hermes {HERMES_TAG}: install.ps1 SHA-256 mismatch")
                 atomic_write_bytes(script, r.content)
+        installer_env = self._env({"HERMES_INSTALL_CHANNEL": "stable"})
+        if os.name == "nt":
+            # A PowerShell 7 host can export incompatible modules to the Windows PowerShell 5 installer.
+            ps_modules = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/Modules"
+            installer_env["PSModulePath"] = str(ps_modules)
         for i, stage in enumerate(INSTALL_STAGES, 1):
-            self.h.set_status("provisioning", f"Hermes o'rnatilmoqda ({i}/{len(INSTALL_STAGES)}): {stage}",
+            self.h.set_status("provisioning", tr("runtime.install_stage", step=i, total=len(INSTALL_STAGES), stage=stage),
                               progress={"step": i, "total": len(INSTALL_STAGES), "stage": stage})
             proc = await asyncio.create_subprocess_exec(
                 "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
                 "-Channel", "stable", "-Commit", HERMES_COMMIT, "-HermesHome", str(self.home), "-NonInteractive",
                 "-SkipBrowser", "-SkipComputerUse", "-Stage", stage, "-Json",
-                env=self._env({"HERMES_INSTALL_CHANNEL": "stable"}), stdout=asyncio.subprocess.PIPE,
+                env=installer_env, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT, creationflags=_NO_WINDOW)
             assert proc.stdout is not None
             tail: list[str] = []
@@ -214,8 +219,8 @@ class NativeRuntime(AgentRuntime):
             ("approvals.mode", "off" if cfg.autoApprove or cfg.bypassPermissions else "manual"),
             ("memory.memory_enabled", "false"), ("memory.user_profile_enabled", "false"),
             ("plugins.hook_callback_timeout", str(gb.GUARD_HOOK_TIMEOUT)),
-            ("plugins.enabled", "[harness-web, harness-guard, harness-context]" if cfg.internet
-             else "[harness-guard, harness-context]"),
+            ("plugins.enabled", "[harness-web, harness-guard, harness-context, harness-activity]" if cfg.internet
+             else "[harness-guard, harness-context, harness-activity]"),
         ]
         if cfg.internet:
             s.append(("web.backend", "harness"))
@@ -291,6 +296,8 @@ class NativeRuntime(AgentRuntime):
             "PLUGINS.md": self.harness_dir / "PLUGINS.md",
             "harness_mcp.py": self.home / "harness" / "harness_mcp.py",
             "harness-context/plugin.yaml": self.home / "plugins" / "harness-context" / "plugin.yaml",
+            "harness-activity/plugin.yaml": self.home / "plugins" / "harness-activity" / "plugin.yaml",
+            "harness-activity/__init__.py": self.home / "plugins" / "harness-activity" / "__init__.py",
             "harness-context/__init__.py": self.home / "plugins" / "harness-context" / "__init__.py",
             "harness-guard/plugin.yaml": self.home / "plugins" / "harness-guard" / "plugin.yaml",
             "harness-guard/__init__.py": self.home / "plugins" / "harness-guard" / "__init__.py",
@@ -309,7 +316,7 @@ class NativeRuntime(AgentRuntime):
             if data is None:
                 self.h.log("runtime", f"guest file missing: {name}")
                 continue
-            if name.endswith(".py") and name != "harness-context/__init__.py":
+            if name.endswith(".py") and name not in ("harness-context/__init__.py", "harness-activity/__init__.py"):
                 data = native_patch(data.decode("utf-8")).encode("utf-8")
             _write_changed(dest, data)
         env = self.secrets_env()
@@ -342,6 +349,10 @@ class NativeRuntime(AgentRuntime):
         return report
 
     # ------------------------------------------------------------------ process
+    def boot_ready_timeout(self) -> int:
+        # On the first Windows boot Hermes also builds its JavaScript dependencies.
+        return super().boot_ready_timeout() if self.stamp.exists() else 600
+
     async def _boot(self) -> None:
         proxy = self._proxy()
         relay, _root = proxy.rotate_tokens()
@@ -357,7 +368,9 @@ class NativeRuntime(AgentRuntime):
         console = self.h.paths.vm / "console.log"
         if console.exists():
             console.replace(self.h.paths.vm / "console.previous.log")
-        env = self._env({"HARNESS_URL": f"http://127.0.0.1:{proxy_port}/harness/", "HARNESS_TOKEN": token})
+        agent_home = str(self.harness_dir.parent)
+        env = self._env({"HOME": agent_home, "USERPROFILE": agent_home,
+                         "HARNESS_URL": f"http://127.0.0.1:{proxy_port}/harness/", "HARNESS_TOKEN": token})
         self.proc = await asyncio.create_subprocess_exec(
             str(self.exe), "gateway", "run", "--replace", env=env, cwd=str(self.workspace),
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
@@ -387,7 +400,7 @@ class NativeRuntime(AgentRuntime):
                 return
             self.h.log("runtime", f"hermes gateway exited ({code}); restarting in 5 s")
             if code == 78:
-                self.h.set_status("failed", "Hermes sozlamani rad etdi (exit 78)")
+                self.h.set_status("failed", tr("runtime.config_rejected"))
                 return
             await asyncio.sleep(5)
             if not self._stopping:

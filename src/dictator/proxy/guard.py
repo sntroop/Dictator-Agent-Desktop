@@ -54,13 +54,13 @@ HOST_ONLY_PARAMETERS = ("_tainted", "_said", "_source", "_host", "_redirect")
 OUTSIDE_TOOLS = {"web": {"web_search", "web_fetch", "web_download"},
                  "media": {"analyze_image", "analyze_video", "transcribe_audio"},
                  "tasks": {"ask_agent", "ask_agents", "list_background_tasks", "mission_get"}}
-PRIVATE_OUTSIDE_TOOLS = {"gmail": {"search", "read"}, "phone": {"transcript", "status"},
+PRIVATE_OUTSIDE_TOOLS = {"tasks": {"get_monitor_dashboard"}, "gmail": {"search", "read"}, "phone": {"transcript", "status"},
                          "macmcp": {"call_mac_tool", "get_mac_file", "claude_code", "claude_code_status"},
-                         "harness": {"recent_log"}}
+                         "harness": {"recent_log", "current_chat_project"}}
 PRIVATE_TOOLS: dict[str, set[str]] = {"memory": {"recall"}, "secrets": set()}
 OTHERS_ALLOWED: dict[str, set[str] | None] = {
     "telegram": None, "memory": {"recall"},
-    "tasks": {"list_background_tasks", "list_automations", "list_hooks", "list_timers", "list_agents", "list_groups",
+    "tasks": {"publish_monitor_rows", "list_background_tasks", "list_automations", "list_hooks", "list_timers", "list_agents", "list_groups",
               "mission_get", "mission_list"},
     "harness": {"status", "list_models", "telegram_permissions"}, "media": None}
 # A watch the user set to act (contracts.ActingWatches), while one of its runs is in progress, may on top of what
@@ -678,7 +678,7 @@ def long_path(path: str) -> str:
 class WindowsPlaces:
     """Folders that matter on the real PC (native mode)."""
     home: str
-    dictator: str          # %LOCALAPPDATA%\\Dictator (DICTATOR_HOME)
+    dictator: str          # %LOCALAPPDATA%\\DictatorLocal (DICTATOR_HOME)
     hermes: str            # HERMES_HOME inside it
     local: str             # %LOCALAPPDATA%
     roaming: str           # %APPDATA%
@@ -688,7 +688,7 @@ class WindowsPlaces:
         home = os.environ.get("USERPROFILE") or str(Path.home())
         local = os.environ.get("LOCALAPPDATA") or ntpath.join(home, "AppData", "Local")
         roaming = os.environ.get("APPDATA") or ntpath.join(home, "AppData", "Roaming")
-        dictator = str(dictator_home) if dictator_home else ntpath.join(local, "Dictator")
+        dictator = str(dictator_home) if dictator_home else ntpath.join(local, "DictatorLocal")
         return cls(home, dictator, ntpath.join(dictator, "hermes"), local, roaming)
 
     def _n(self, p: str) -> str:
@@ -721,12 +721,14 @@ class WindowsPlaces:
                                                "Microsoft\\Vault", "Packages")]
         roots += [ntpath.join(ro, p) for p in ("Mozilla\\Firefox\\Profiles", "Microsoft\\Credentials",
                                                "Microsoft\\Protect", "Telegram Desktop\\tdata", "Microsoft\\Crypto")]
-        roots += [self.dictator]
+        roots += [self.dictator, ntpath.join(lo, "Dictator"), ntpath.join(h, ".harness"),
+                  ntpath.join(h, ".dictator-local-chrome"), ntpath.join(h, ".dictator-local-edge")]
         return [self._n(r) for r in roots]
 
     def protected_roots(self) -> list[str]:
         """Dictator's own files: everything in its folder except the agent's own workspace parts."""
-        return [self._n(self.dictator)]
+        return [self._n(self.dictator), self._n(ntpath.join(self.local, "Dictator")),
+                self._n(ntpath.join(self.home, ".harness"))]
 
     def agent_open(self) -> list[str]:
         """Parts of HERMES_HOME the agent may change without asking (its work, not its wiring)."""

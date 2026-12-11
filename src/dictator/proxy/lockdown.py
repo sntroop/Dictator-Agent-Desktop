@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import Any
 
 DISABLED_SERVICES = {"mac", "macmcp", "gmail", "phone", "web", "secrets", "plugins", "widgets", "winctl"}
-HARNESS_TOOLS = {"status", "list_models", "set_model", "telegram_permissions", "mac_script_rules", "show_window",
+HARNESS_TOOLS = {"current_chat_project", "status", "list_models", "set_model", "telegram_permissions", "mac_script_rules", "show_window",
                  "recent_log", "list_vm_servers", "block_chat"}
 TASK_TOOLS = {"list_background_tasks", "start_background_task", "list_automations", "pause_automation",
               "remove_automation", "list_hooks", "pause_hook", "remove_hook", "remove_agent_from_chat", "list_timers",

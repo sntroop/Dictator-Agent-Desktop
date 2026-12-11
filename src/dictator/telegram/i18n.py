@@ -7,8 +7,15 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.language import resolve_language
+
 STRINGS: dict[str, dict[str, str]] = {
     # --- account / login ---
+    "login.account_conflict": {
+        "ru": "Этот аккаунт уже подключён или QR отсканирован другим аккаунтом. Выберите нужный аккаунт на телефоне.",
+        "en": "This account is already connected or the scan came from another account. Choose the account on your phone.",
+        "uz": "Bu akkaunt ulangan yoki QR kod boshqa akkauntdan skanerlangan. Telefonda kerakli akkauntni tanlang.",
+    },
     "login.no_api": {
         "uz": "Avval my.telegram.org saytidan olingan api_id va api_hash ni kiriting.",
         "en": "First enter the api_id and api_hash from my.telegram.org.",
@@ -65,9 +72,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "ru": "Сейчас не этот шаг. Начните вход заново.",
     },
     "login.qr_scan": {
-        "uz": "Telefoningizdagi Telegram'da: Sozlamalar › Qurilmalar › Qurilmani ulash, so'ng QR kodni skanerlang.",
-        "en": "In Telegram on your phone: Settings › Devices › Link Desktop Device, then scan the QR code.",
-        "ru": "В Telegram на телефоне: Настройки › Устройства › Подключить устройство, затем отсканируйте QR-код.",
+        "uz": "QR kod avtomatik yangilanadi. Hozir ekrandagi kodni skanerlang.",
+        "en": "The QR code refreshes automatically. Scan the code currently on screen.",
+        "ru": "QR-код обновляется автоматически. Сканируйте код, который сейчас на экране.",
     },
     "login.qr_expired": {
         "uz": "QR kodning muddati tugadi. Yangisini oling.",
@@ -310,4 +317,4 @@ def ui_lang(harness: Any) -> str:
         lang = harness.config.language
     except Exception:
         lang = ""
-    return lang if lang in ("uz", "en", "ru") else "uz"
+    return resolve_language(lang)

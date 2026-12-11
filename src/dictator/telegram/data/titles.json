@@ -2773,11 +2773,11 @@
   "switch_account": {
    "en": {
     "title": "Switch account",
-    "subtitle": "Bring this conversation's account to the front"
+    "subtitle": "View connected accounts or switch the default account"
    },
    "ru": {
     "title": "Переключать аккаунт",
-    "subtitle": "Вывести аккаунт этой беседы на первый план"
+    "subtitle": "Посмотреть подключённые аккаунты или сменить аккаунт по умолчанию"
    }
   },
   "search_sticker_sets": {

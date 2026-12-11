@@ -9,7 +9,18 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QObject, QPointF, QRectF, QSettings, Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QObject,
+    QPoint,
+    QRectF,
+    QSettings,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -18,11 +29,21 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPalette,
-    QRadialGradient,
+    QRegion,
+    QTransform,
 )
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QDialog,
+    QListView,
+    QScrollArea,
+    QTreeView,
+    QWidget,
+)
 
 from . import icons
+from .menu_motion import MenuEffect, MenuExit
 
 FONT_FAMILY = "Segoe UI"
 
@@ -57,28 +78,29 @@ class Palette:
     ok: str
     warn: str
     service_bg: str        # date pills on the wallpaper (rgba)
-    wall: tuple[str, str, str, str]
+    chat_background: str
+    bubble_out_top: str
     scroll: str
 
 
 DAY = Palette(
-    night=False, accent="#3390ec", accent_hover="#2b82d9", accent_soft="#e8f2fd",
-    window="#ffffff", page="#f1f2f5", card="#ffffff", divider="#e7e8ea", band="#f1f2f5",
-    text="#000000", muted="#707579", hover="#f4f4f5", selected="#3390ec", selected_text="#ffffff",
-    selected_muted="#e3f0fd", bubble_in="#ffffff", bubble_out="#e3fee0", bubble_in_text="#000000",
-    bubble_out_text="#000000", time_in="#a0acb6", time_out="#4fae4e", check_out="#4fae4e",
-    input_bg="#f1f2f5", badge="#3390ec", danger="#e53935", ok="#4fae4e", warn="#e08a00",
-    service_bg="rgba(0,0,0,0.22)", wall=("#cfe3b6", "#8fbf8a", "#e3e7a8", "#a9d29b"), scroll="rgba(0,0,0,0.25)",
+    night=False, accent="#2481cc", accent_hover="#1769ac", accent_soft="#e4f1fb",
+    window="#ffffff", page="#efeff3", card="#ffffff", divider="#e1e2e5", band="#efeff3",
+    text="#181819", muted="#62666b", hover="#f2f3f5", selected="#4c91c7", selected_text="#ffffff",
+    selected_muted="#f4faff", bubble_in="#f7f7fa", bubble_out="#4889bf", bubble_in_text="#151516",
+    bubble_out_text="#ffffff", time_in="#696d72", time_out="#f0f8ff", check_out="#ffffff",
+    input_bg="#f0f1f3", badge="#338cc9", danger="#be3541", ok="#21834e", warn="#925300",
+    service_bg="rgba(249,250,252,244)", chat_background="#ffffff", bubble_out_top="#5097cb", scroll="rgba(83,88,95,86)",
 )
 
 NIGHT = Palette(
-    night=True, accent="#6ab3f3", accent_hover="#7fc0f7", accent_soft="#1f3245",
-    window="#17212b", page="#0e1621", card="#17212b", divider="#0f1923", band="#0e1621",
-    text="#f5f5f5", muted="#708499", hover="#202b36", selected="#2b5278", selected_text="#ffffff",
-    selected_muted="#a9c4de", bubble_in="#182533", bubble_out="#2b5278", bubble_in_text="#f5f5f5",
-    bubble_out_text="#ffffff", time_in="#6d7f8f", time_out="#7da8d3", check_out="#6ab3f3",
-    input_bg="#242f3d", badge="#3e6a95", danger="#ec5f5f", ok="#5fbf5f", warn="#f0a43c",
-    service_bg="rgba(0,0,0,0.35)", wall=("#0e1621", "#13202d", "#0f1a26", "#152331"), scroll="rgba(255,255,255,0.22)",
+    night=True, accent="#65b4f0", accent_hover="#87c9fb", accent_soft="#273d54",
+    window="#19222d", page="#101820", card="#1e2c3b", divider="#293847", band="#101820",
+    text="#ffffff", muted="#afbfce", hover="#213040", selected="#3b6ba5", selected_text="#ffffff",
+    selected_muted="#edf5fd", bubble_in="#1e2c3b", bubble_out="#213040", bubble_in_text="#ffffff",
+    bubble_out_text="#ffffff", time_in="#a9bdce", time_out="#d7e8fb", check_out="#d7e8fb",
+    input_bg="#213040", badge="#307fba", danger="#ff8790", ok="#70c584", warn="#eeb968",
+    service_bg="rgba(35,49,64,243)", chat_background="#19222d", bubble_out_top="#213040", scroll="rgba(174,192,208,82)",
 )
 
 # avatar gradients (top → bottom), one per page
@@ -130,6 +152,133 @@ def font(size: float = 10, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
     return f
 
 
+class _PopupCorners(QObject):
+    """Clip the actual popup surface, including Qt's separate combo-box list window."""
+
+    @staticmethod
+    def clip(widget):
+        rect = widget.rect()
+        if rect.isEmpty() or (getattr(widget, "_rounded_size", None) == rect.size() and not widget.mask().isEmpty()):
+            return
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(rect), 12, 12)
+        widget.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        widget._rounded_size = rect.size()
+
+    def reveal(self, widget, popup):
+        self.finish(widget)
+        if reduced_motion() or widget.graphicsEffect() is not None:
+            widget._menu_direction = None
+            return
+        effect = MenuEffect(widget, popup=popup)
+        widget.setGraphicsEffect(effect)
+        clock = QVariantAnimation(widget, startValue=0.0, endValue=1.0, duration=205)
+        widget._appearance_clock = clock
+        widget._menu_effect = effect
+        widget._menu_direction = effect.direction
+        clock.valueChanged.connect(effect.advance)
+        clock.finished.connect(lambda: self.finish(widget))
+        clock.start()
+
+    @staticmethod
+    def finish(widget):
+        clock = getattr(widget, "_appearance_clock", None)
+        if clock is not None:
+            widget._appearance_clock = None
+            clock.stop()
+            clock.deleteLater()
+            if widget.graphicsEffect() is widget._menu_effect:
+                widget.setGraphicsEffect(None)
+            widget._menu_effect = None
+
+    def dismiss(self, widget, popup):
+        effect = getattr(widget, "_menu_effect", None)
+        visible = effect is None or effect.progress > .65
+        self.finish(widget)
+        if not popup or not visible or reduced_motion() or getattr(widget, "_menu_direction", None) is None:
+            return
+        owner = widget.parentWidget()
+        while owner and QWidget.window(owner).windowType() == Qt.WindowType.Popup:
+            owner = QWidget.window(owner).parentWidget()
+        if owner is None:
+            return
+        host = QWidget.window(owner)
+        if not host.isVisible() or host.isMinimized():
+            return
+        rect = widget.rect().translated(host.mapFromGlobal(widget.mapToGlobal(QPoint(0, 0))))
+        if host.rect().contains(rect):
+            MenuExit(host, rect, widget.grab(), widget._menu_direction)
+
+    def wheel(self, widget, event):
+        if not isinstance(widget, QWidget) or event.modifiers() or not event.pixelDelta().isNull():
+            return False
+        area = widget.parentWidget()
+        if not isinstance(area, (QScrollArea, QListView, QTreeView)) or widget is not area.viewport():
+            return False
+        if isinstance(area, QAbstractItemView) and area.verticalScrollMode() != area.ScrollMode.ScrollPerPixel:
+            return False
+        delta = event.angleDelta()
+        if not delta.y() or abs(delta.x()) >= abs(delta.y()) or reduced_motion():
+            return False
+        bar = area.verticalScrollBar()
+        if bar.isSliderDown() or bar.maximum() <= bar.minimum():
+            return False
+        clock = getattr(bar, "_wheel_clock", None)
+        if clock is None:
+            clock = bar._wheel_clock = QVariantAnimation(bar, duration=175, easingCurve=QEasingCurve.Type.OutCubic)
+            clock.valueChanged.connect(bar.setValue)
+            bar.sliderPressed.connect(clock.stop)
+            bar.actionTriggered.connect(clock.stop)
+        forward = delta.y() < 0
+        if bar.value() == (bar.maximum() if forward else bar.minimum()):
+            clock.stop()
+            return False
+        current = bar.value()
+        target = clock.endValue() if clock.state() == clock.State.Running else current
+        if (target > current) != forward:
+            target = current
+        step = QApplication.wheelScrollLines() * max(1, bar.singleStep()) * delta.y() / 120
+        dest = min(bar.maximum(), max(bar.minimum(), round(target - step)))
+        if dest == current:
+            return False
+        clock.stop()
+        clock.setStartValue(current)
+        clock.setEndValue(dest)
+        clock.start()
+        event.accept()
+        return True
+
+    def eventFilter(self, widget, event):  # noqa: N802
+        kind = event.type()
+        if kind == QEvent.Type.Wheel:
+            return self.wheel(widget, event)
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress) and isinstance(widget, QWidget):
+            surface = QWidget.window(widget)
+            if getattr(surface, "_appearance_clock", None) is not None:
+                self.finish(surface)
+            return False
+        if kind not in (QEvent.Type.Polish, QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.Hide):
+            return False
+        if not isinstance(widget, QWidget):
+            return False
+        popup = widget.windowType() == Qt.WindowType.Popup
+        if not popup and not (isinstance(widget, QDialog) and widget.parentWidget() is not None):
+            return False
+        if kind == QEvent.Type.Polish:
+            if popup:
+                widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        elif kind == QEvent.Type.Hide:
+            self.dismiss(widget, popup)
+        else:
+            if popup:
+                self.clip(widget)
+                # A native combo can clear its mask in its own show/resize handler, after this filter.
+                QTimer.singleShot(0, widget, lambda: self.clip(widget))
+            if kind == QEvent.Type.Show:
+                self.reveal(widget, popup)
+        return False
+
+
 def apply(app: QApplication, night: bool | None = None) -> Palette:
     global _current
     if night is None:
@@ -138,6 +287,12 @@ def apply(app: QApplication, night: bool | None = None) -> Palette:
         QSettings("Dictator", "ui").setValue("night", bool(night))
     _current = NIGHT if night else DAY
     c = _current
+    if not hasattr(app, "_popup_corners"):
+        app._popup_corners = _PopupCorners(app)
+        app.installEventFilter(app._popup_corners)
+    # Our popup owns its transition. Qt's additional Windows roll effect paints an opaque rectangle.
+    for effect in (Qt.UIEffect.UI_AnimateMenu, Qt.UIEffect.UI_FadeMenu, Qt.UIEffect.UI_AnimateCombo):
+        app.setEffectEnabled(effect, False)
     app.setFont(font(10))
     pal = QPalette()
     for role, value in (
@@ -160,17 +315,18 @@ def apply(app: QApplication, night: bool | None = None) -> Palette:
 
 
 def style_sheet(c: Palette) -> str:
-    knob = "#ffffff" if not c.night else "#17212b"
-    toggle_off = icons.control_file("toggle_off", track=c.divider if not c.night else "#3a4757",
-                                    knob=knob, ring=c.muted if not c.night else "#5b6b7c")
-    toggle_on = icons.control_file("toggle_on", track=c.accent if not c.night else "#3d6a96", knob=knob, ring=c.accent)
+    knob = "#ffffff"
+    toggle_off = icons.control_file("toggle_off", track="#8998ab" if not c.night else "#53647b", knob=knob)
+    toggle_on = icons.control_file("toggle_on", track="#218660" if not c.night else "#299666", knob=knob)
     toggle_dis = icons.control_file("toggle_off", track=c.divider, knob=knob, ring=c.divider)
     radio_off = icons.control_file("radio_off", ring=c.muted)
     radio_on = icons.control_file("radio_on", ring=c.accent)
     box_off = icons.control_file("box_off", ring=c.muted)
     box_on = icons.control_file("box_on", ring=c.accent)
     chevron = icons.control_file("chevron", ring=c.muted)
+    branch_right = icons.control_file("branch_right", ring=c.muted)
     ring = "#1a5fb4" if not c.night else "#a9d6ff"     # keyboard focus ring (contrasts with accent fills too)
+    chrome = "#37404d" if c.night else "#f0f1f4"
     return f"""
 * {{ outline: none; }}
 /* keyboard focus: buttons and switches take focus from Tab only (a mouse click doesn't), and the rings below match
@@ -183,39 +339,86 @@ QToolTip {{ background: {c.card}; color: {c.text}; border: 1px solid {c.divider}
             border-radius: 6px; }}
 
 /* panels */
-#SidePanel, #TopBar, #InputBar, #Drawer {{ background: {c.window}; }}
+#SidePanel, #TopBar, #Drawer {{ background: {c.window}; }}
 #SidePanel {{ border-right: 1px solid {c.divider}; }}
 #TopBar {{ border-bottom: 1px solid {c.divider}; }}
-#InputBar {{ border-top: 1px solid {c.divider}; }}
+#ChatHeader {{ background: transparent; border: none; }}
+#ChatIdentity, #ChatActions, #InputBar, #Dock {{ background: {chrome}; border: none; border-radius: 20px; }}
+#ChatIdentity, #ChatActions {{ border-radius: 19px; }}
+#EmptyChat {{ background: {c.service_bg}; border: 1px solid {c.divider}; border-radius: 20px; }}
+#AttachButton {{ background: transparent; padding: 0; border-radius: 10px; }}
+#AttachButton:hover {{ background: {c.hover}; }}
+#AttachStrip {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 12px; }}
+#SidebarTitle {{ font-size: 14px; font-weight: 600; }}
+#SidebarSections {{ background: {c.window}; }}
+#SidebarDivider {{ background: {c.divider}; }}
+QPushButton#SidebarShortcut {{ background: transparent; color: {c.accent}; text-align: left;
+    border: none; border-radius: 8px; font-size: 14px; font-weight: 400; padding: 6px 10px; }}
+QPushButton#SidebarShortcut:hover, QPushButton#SidebarShortcut[active="true"] {{ background: {c.hover}; }}
+QPushButton#SidebarShortcut[alert="true"] {{ color: {c.danger}; }}
+QToolButton#RecentsButton {{ background: transparent; color: {c.text}; padding: 4px 8px; border-radius: 10px; font-size: 13px; font-weight: 600; border: none; }}
+QToolButton#RecentsButton:hover {{ background: {c.hover}; }}
+QToolButton#RecentsButton:pressed {{ background: {c.divider}; }}
+QPushButton#SidebarShortcut[focusVisible="true"], QToolButton#RecentsButton[focusVisible="true"],
+QToolButton#DockTab[focusVisible="true"] {{ border: 2px solid {ring}; }}
+QToolButton#DockTab {{ color: {c.muted}; padding: 0; border-radius: 18px; }}
+#DockSelection {{ background: {"#43505d" if c.night else c.accent_soft}; border: none; border-radius: 18px; }}
+#TurnActivity, QToolButton#ActivityStep {{ background: transparent; border: none; }}
+QToolButton#ActivityStep {{ font-size: 9pt; padding: 0; }}
+QPlainTextEdit#ActivityDetail {{ background: {c.page}; color: {c.text}; margin: 0 0 5px 20px;
+    border: none; border-radius: 7px; padding: 6px; font-family: Consolas, monospace; font-size: 9pt; }}
+QToolButton#DockTab:checked {{ background: transparent; color: {c.accent}; }}
+#PairingCode {{ background: {c.input_bg}; color: {c.text}; font-family: Consolas; font-size: 22pt;
+    font-weight: 600; padding: 10px; border-radius: 14px; }}
+#SendButton {{ background: {c.selected}; border-radius: 15px; padding: 0; }}
+#SendButton:hover {{ background: {"#3d65bd" if c.night else "#184fae"}; }}
+#SendButton[idle="true"] {{ background: transparent; border: none; }}
 #SettingsPage {{ background: {c.page}; }}
-#SettingsCard, #Card {{ background: {c.card}; border-radius: 12px; }}
+#SettingsCard, #Card {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 12px; }}
 #Card {{ margin-top: 6px; margin-bottom: 6px; }}
-#TopTitle {{ font-size: 11pt; font-weight: 600; }}
-#TopSubtitle {{ color: {c.muted}; font-size: 9.5pt; }}
+#TopTitle {{ font-size: 14px; font-weight: 600; }}
+#TopSubtitle {{ color: {c.muted}; font-size: 11px; }}
 #TopSubtitle[active="true"] {{ color: {c.accent}; }}
 #Muted {{ color: {c.muted}; }}
-#BigTitle {{ font-size: 15pt; font-weight: 600; }}
+#BigTitle {{ font-size: 18px; font-weight: 700; }}
 #Caption {{ color: {c.accent}; font-weight: 600; font-size: 10pt; }}
 
 /* search field */
-#Search {{ background: {c.input_bg}; border: 2px solid transparent; border-radius: 19px; padding: 6px 10px;
-           font-size: 10.5pt; min-height: 22px; }}
+#Search {{ background: {c.input_bg}; border: 1px solid transparent; border-radius: 16px;
+           padding: 0 6px; font-size: 14px; min-height: 30px; max-height: 30px; }}
+#SidebarScroll, #SidebarScroll > QWidget > QWidget, #LibraryTree {{ background: {c.window}; border: none; }}
+QTreeWidget#LibraryTree {{ padding: 0; }}
+QTreeWidget#LibraryTree::item {{ height: 30px; padding: 0 2px; border-radius: 6px; }}
+QTreeWidget#LibraryTree::item:hover, QTreeWidget#LibraryTree::item:selected {{ background: {c.hover}; color: {c.text}; border-radius: 7px; }}
+QTreeWidget#LibraryTree::branch {{ background: transparent; }}
+QTreeWidget#LibraryTree::branch:closed:has-children {{ image: url("{branch_right}"); }}
+QTreeWidget#LibraryTree::branch:open:has-children {{ image: url("{chevron}"); }}
+QTreeWidget#SettingsList {{ padding: 3px; border-radius: 12px; selection-background-color: transparent; }}
+QTreeWidget#SettingsList::item, QTreeWidget#SettingsList::item:selected, QTreeWidget#SettingsList::item:hover,
+QTreeWidget#SettingsList::branch:selected {{ background: transparent; border: none; }}
+#ChatActions QToolButton {{ padding: 0; border-radius: 15px; }}
+#ChatActions QToolButton:hover {{ background: {c.hover}; }}
+
 #Search:focus {{ border-color: {c.accent}; background: {c.window}; }}
 
 /* text inputs: underline fields */
-QLineEdit, QSpinBox, QComboBox {{ background: transparent; border: none; border-bottom: 1px solid {c.divider};
-    padding: 6px 2px; selection-background-color: {c.accent}; min-height: 20px; }}
+QLineEdit, QSpinBox, QComboBox {{ background: {c.input_bg}; border: 1px solid transparent; border-radius: 10px;
+    padding: 7px 10px; selection-background-color: {c.bubble_out}; min-height: 20px; }}
 QLineEdit:focus, QSpinBox:focus, QComboBox:editable:focus, QComboBox[focusVisible="true"] {{
-    border-bottom: 2px solid {c.accent}; padding-bottom: 5px; }}
+    border-color: {c.accent}; }}
 QLineEdit:disabled, QSpinBox:disabled, QComboBox:disabled {{ color: {c.muted}; }}
 QPlainTextEdit, QTextEdit, QTextBrowser {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 10px;
     padding: 6px; selection-background-color: {c.accent}; }}
-#Composer {{ background: transparent; border: none; padding: 9px 2px; font-size: 10.5pt; }}
-QComboBox {{ padding-right: 22px; }}
+#Composer {{ background: transparent; border: none; padding: 3px 0; font-size: 14px; }}
+QComboBox {{ padding-right: 22px; combobox-popup: 0; }}
 QComboBox::drop-down {{ border: none; width: 20px; }}
 QComboBox::down-arrow {{ image: url("{chevron}"); width: 12px; height: 12px; }}
-QComboBox QAbstractItemView {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 8px;
-    selection-background-color: {c.hover}; selection-color: {c.text}; padding: 4px; outline: none; }}
+QComboBoxPrivateContainer {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 12px; }}
+QComboBox QAbstractItemView {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 12px;
+    selection-background-color: {c.hover}; selection-color: {c.text}; padding: 6px; outline: none; }}
+QComboBox QAbstractItemView::item {{ padding: 4px 9px; min-height: 21px; border: none; border-radius: 8px; }}
+QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:hover {{
+    border-radius: 8px; background: {c.hover}; color: {c.text}; }}
 QSpinBox::up-button, QSpinBox::down-button {{ width: 0; border: none; }}
 
 /* buttons: flat accent text; primary = filled */
@@ -224,12 +427,12 @@ QPushButton {{ background: transparent; color: {c.accent}; border: none; border-
 QPushButton:hover {{ background: {c.accent_soft}; }}
 QPushButton:pressed {{ background: {c.divider}; }}
 QPushButton:disabled {{ color: {c.muted}; }}
-QPushButton[primary="true"] {{ background: {c.accent}; color: #ffffff; }}
-QPushButton[primary="true"]:hover {{ background: {c.accent_hover}; }}
+QPushButton[primary="true"] {{ background: {c.selected}; color: #ffffff; border-radius: 8px; }}
+QPushButton[primary="true"]:hover {{ background: {"#3d65bd" if c.night else "#184fae"}; }}
 QPushButton[primary="true"]:disabled {{ background: {c.divider}; color: {c.muted}; }}
 QPushButton[danger="true"] {{ color: {c.danger}; }}
 QPushButton[danger="true"]:hover {{ background: {"#fdecec" if not c.night else "#3a2328"}; }}
-QToolButton {{ background: transparent; border: none; border-radius: 20px; padding: 6px; }}
+QToolButton {{ background: transparent; border: none; border-radius: 9px; padding: 4px; }}
 QToolButton:hover {{ background: {c.hover}; }}
 QToolButton:pressed {{ background: {c.divider}; }}
 QToolButton::menu-indicator {{ image: none; width: 0; }}
@@ -245,6 +448,9 @@ QCheckBox {{ spacing: 12px; padding: 4px 0; }}
 QCheckBox::indicator {{ width: 36px; height: 20px; image: url("{toggle_off}"); }}
 QCheckBox::indicator:checked {{ image: url("{toggle_on}"); }}
 QCheckBox::indicator:disabled {{ image: url("{toggle_dis}"); }}
+Switch::indicator, Switch::indicator:checked, Switch::indicator:disabled {{
+    image: none; background: transparent; border: none; width: 36px; height: 20px;
+}}
 QRadioButton {{ spacing: 12px; padding: 5px 0; }}
 QRadioButton::indicator {{ width: 22px; height: 22px; image: url("{radio_off}"); }}
 QRadioButton::indicator:checked {{ image: url("{radio_on}"); }}
@@ -252,39 +458,41 @@ QTreeView::indicator, QListView::indicator {{ width: 20px; height: 20px; image: 
 QTreeView::indicator:checked, QListView::indicator:checked {{ image: url("{box_on}"); }}
 
 /* section cards: white rounded blocks on the grey settings page, accent caption inside */
-QGroupBox {{ background: {c.card}; border: none; border-radius: 12px; margin-top: 6px; margin-bottom: 6px;
-    padding: 40px 14px 12px 14px; font-weight: 600; }}
+QGroupBox {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 12px; margin-top: 5px; margin-bottom: 5px;
+    padding: 33px 14px 10px 14px; font-weight: 600; }}
 QGroupBox::title {{ subcontrol-origin: padding; subcontrol-position: top left; left: 18px; top: 14px;
-    color: {c.accent}; padding: 0; }}
+    color: {c.text}; padding: 0; }}
 QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton {{ font-weight: normal; }}
 #SettingsPage QScrollArea > QWidget > QWidget {{ background: transparent; }}
 #SettingsPage #qt_scrollarea_viewport {{ background: transparent; }}
 #SettingsPage QTabWidget > QStackedWidget > QWidget {{ background: transparent; }}
 #SettingsPage QTreeWidget, #SettingsPage QListWidget {{ border-radius: 10px; }}
 
-/* tabs: text with an accent underline */
-QTabWidget::pane {{ border: none; border-top: 1px solid {c.divider}; top: -1px; background: transparent; }}
-QTabBar {{ qproperty-drawBase: 0; }}
-QTabBar::tab {{ background: transparent; color: {c.muted}; padding: 10px 16px; border: none;
-    border-bottom: 3px solid transparent; font-weight: 600; }}
-QTabBar::tab:hover {{ color: {c.text}; background: {c.hover}; border-top-left-radius: 8px;
-    border-top-right-radius: 8px; }}
-QTabBar::tab:selected {{ color: {c.accent}; border-bottom: 3px solid {c.accent}; }}
+QTabWidget::pane {{ border: none; background: transparent; }}
+QTabBar {{ qproperty-drawBase: 0; background: {c.input_bg}; border-radius: 15px; }}
+QTabBar::tab {{ background: transparent; color: {c.muted}; padding: 6px 12px; margin: 3px;
+    border: 1px solid transparent; border-radius: 12px; font-weight: 600; }}
+QTabBar::tab:hover {{ color: {c.text}; background: {c.hover}; }}
+QTabBar::tab:selected {{ background: {c.card}; color: {c.text}; border-color: {c.divider}; }}
 
 /* lists, trees */
 QListWidget, QTreeWidget, QTreeView, QListView, QTableView {{ background: {c.card}; border: none;
     alternate-background-color: {c.hover}; selection-background-color: {c.accent_soft}; selection-color: {c.text}; }}
-QTreeView::item, QListView::item {{ padding: 6px 4px; border: none; }}
+QTreeView::item, QListView::item {{ padding: 6px 4px; border: none; border-radius: 8px; }}
 QTreeView::item:hover, QListView::item:hover {{ background: {c.hover}; }}
 QTreeView::item:selected, QListView::item:selected {{ background: {c.accent_soft}; color: {c.text}; }}
 QHeaderView::section {{ background: {c.card}; color: {c.muted}; border: none; border-bottom: 1px solid {c.divider};
     padding: 6px 4px; font-weight: 600; }}
+#AccountList {{ background: {c.card}; border: 0; }}
+#AccountList::item {{ padding: 0 8px; border-radius: 8px; }}
+#AccountList::item:selected {{ background: {c.accent_soft}; color: {c.text}; }}
 #ChatList {{ background: {c.window}; }}
 #ChatList::item, #ChatList::item:hover, #ChatList::item:selected {{ background: transparent; border: none; }}
 
 /* menus */
-QMenu {{ background: {c.card}; border: 1px solid {c.divider}; border-radius: 10px; padding: 6px 0; }}
-QMenu::item {{ padding: 8px 28px 8px 14px; background: transparent; }}
+QMenu {{ background: {c.card}; color: {c.text}; font-family: "{FONT_FAMILY}"; font-size: 10pt;
+    font-weight: normal; border: 1px solid {c.divider}; border-radius: 12px; padding: 5px; }}
+QMenu::item {{ padding: 6px 28px 6px 10px; border-radius: 7px; background: transparent; }}
 QMenu::item:selected {{ background: {c.hover}; }}
 QMenu::icon {{ padding-left: 12px; }}
 QMenu::separator {{ height: 1px; background: {c.divider}; margin: 5px 0; }}
@@ -293,7 +501,8 @@ QMenu::separator {{ height: 1px; background: {c.divider}; margin: 5px 0; }}
 QScrollArea {{ background: transparent; border: none; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
 QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 2px; }}
-QScrollBar::handle {{ background: {c.scroll}; border-radius: 3px; min-height: 30px; min-width: 30px; }}
+QScrollBar::handle:vertical {{ background: {c.scroll}; border-radius: 2px; min-height: 30px; }}
+QScrollBar::handle:horizontal {{ background: {c.scroll}; border-radius: 2px; min-width: 30px; }}
 QScrollBar::handle:hover {{ background: {c.muted}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
@@ -307,7 +516,7 @@ QDialogButtonBox QPushButton {{ min-width: 64px; }}
 # painting helpers
 
 
-def paint_avatar(p: QPainter, rect: QRectF, color: str, glyph: str = "", letter: str = "") -> None:
+def paint_avatar(p: QPainter, rect: QRectF, color: str, glyph: str = "", letter: str = "", *, tile=False) -> None:
     top, bottom = AVATAR_COLORS.get(color, AVATAR_COLORS["blue"])
     grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
     grad.setColorAt(0, QColor(top))
@@ -316,7 +525,10 @@ def paint_avatar(p: QPainter, rect: QRectF, color: str, glyph: str = "", letter:
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QBrush(grad))
-    p.drawEllipse(rect)
+    if tile:
+        p.drawRoundedRect(rect, 7, 7)
+    else:
+        p.drawEllipse(rect)
     if glyph:
         s = rect.width() * 0.5
         icons.paint(p, glyph, "#ffffff", QRectF(rect.center().x() - s / 2, rect.center().y() - s / 2, s, s))
@@ -328,69 +540,36 @@ def paint_avatar(p: QPainter, rect: QRectF, color: str, glyph: str = "", letter:
 
 
 def paint_wallpaper(p: QPainter, rect: QRectF) -> None:
-    """A soft four-point colour field (plus a faint dot grid), like the gradient chat backgrounds of messengers."""
-    c = current()
-    a, b, d, e = (QColor(x) for x in c.wall)
-    p.save()
-    p.fillRect(rect, a)
-    w, h = rect.width(), rect.height()
-    for color, (fx, fy), radius in ((b, (0.85, 0.15), 0.75), (d, (0.1, 0.9), 0.7), (e, (0.95, 0.95), 0.6),
-                                    (a, (0.15, 0.1), 0.6)):
-        g = QRadialGradient(QPointF(rect.left() + w * fx, rect.top() + h * fy), max(w, h) * radius)
-        g.setColorAt(0, color)
-        transparent = QColor(color)
-        transparent.setAlpha(0)
-        g.setColorAt(1, transparent)
-        p.fillRect(rect, QBrush(g))
-    dot = QColor(255, 255, 255, 34) if c.night else QColor(0, 0, 0, 16)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(dot)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    step = 28
-    y = rect.top() + 14
-    row = 0
-    while y < rect.bottom():
-        x = rect.left() + 14 + (step / 2 if row % 2 else 0)
-        while x < rect.right():
-            p.drawEllipse(QPointF(x, y), 1.2, 1.2)
-            x += step
-        y += step
-        row += 1
-    p.restore()
+    """Fill the conversation surface used by the White and Night Accent palettes."""
+    p.fillRect(rect, QColor(current().chat_background))
 
 
-def bubble_path(rect: QRectF, outgoing: bool, tail: bool, radius: float = 15.0) -> QPainterPath:
+def bubble_path(rect: QRectF, outgoing: bool, tail: bool, radius: float = 14.0) -> QPainterPath:
     """A rounded bubble; with `tail`, the bottom corner on the sender's side becomes a small curled tail."""
     path = QPainterPath()
-    r = radius
-    small = 6.0
-    x0, y0, x1, y1 = rect.left(), rect.top(), rect.right(), rect.bottom()
+    r = min(radius, rect.width() / 2, rect.height() / 2)
     if not tail:
         path.addRoundedRect(rect, r, r)
         return path
-    if outgoing:
-        path.moveTo(x0 + r, y0)
-        path.lineTo(x1 - r, y0)
-        path.quadTo(x1, y0, x1, y0 + r)
-        path.lineTo(x1, y1 - 8)
-        path.quadTo(x1 + 1, y1 - 1, x1 + 8, y1)       # tail curls out to the right
-        path.lineTo(x1 - small, y1)
-        path.lineTo(x0 + r, y1)
-        path.quadTo(x0, y1, x0, y1 - r)
-        path.lineTo(x0, y0 + r)
-        path.quadTo(x0, y0, x0 + r, y0)
-    else:
-        path.moveTo(x1 - r, y0)
-        path.lineTo(x0 + r, y0)
-        path.quadTo(x0, y0, x0, y0 + r)
-        path.lineTo(x0, y1 - 8)
-        path.quadTo(x0 - 1, y1 - 1, x0 - 8, y1)       # tail curls out to the left
-        path.lineTo(x0 + small, y1)
-        path.lineTo(x1 - r, y1)
-        path.quadTo(x1, y1, x1, y1 - r)
-        path.lineTo(x1, y0 + r)
-        path.quadTo(x1, y0, x1 - r, y0)
+    width, height = rect.width(), rect.height()
+    edge = width - 4
+    path.moveTo(r, 0)
+    path.lineTo(edge - r, 0)
+    path.quadTo(edge, 0, edge, r)
+    path.lineTo(edge, height - 9)
+    path.cubicTo(edge, height - 5, width - 2, height - 2, width, height - 1)
+    path.quadTo(width - 4, height, edge - 7, height - 3)
+    path.quadTo(edge - 10, height, edge - r, height)
+    path.lineTo(r, height)
+    path.quadTo(0, height, 0, height - r)
+    path.lineTo(0, r)
+    path.quadTo(0, 0, r, 0)
     path.closeSubpath()
+    transform = QTransform()
+    transform.translate(rect.left() if outgoing else rect.right(), rect.top())
+    if not outgoing:
+        transform.scale(-1, 1)
+    path = transform.map(path)
     return path
 
 

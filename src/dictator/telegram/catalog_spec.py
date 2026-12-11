@@ -554,7 +554,10 @@ t("personal_channel", "account", C, "chat=Channel (empty removes)")
 t("profile_music", "account", C, "chat;message_id")
 t("poll_voters", "messages", A, "chat!;message_id!;option:i;limit:i")
 t("contact_birthdays", "people", A, "")
-t("switch_account", "account", A, "account:s=Account user id or name (omit to list)")
+t("switch_account", "account", A,
+  "account:s=Account user id or name (omit to list); count_only:b=Return only the live number of connected accounts",
+  "List the Telegram accounts signed in to Dictator and their current connection status. "
+  "Call with no arguments to get connected_count and accounts. Pass account only to switch the default.")
 t("search_sticker_sets", "media", A, "query!;limit:i")
 t("featured_sticker_sets", "media", A, "limit:i")
 t("quick_reaction", "account", A, "emoji=Set the default reaction (omit to read it)")

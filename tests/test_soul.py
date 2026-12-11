@@ -13,6 +13,13 @@ DOCKER = {"runMode": "docker"}
 TEXTS.append(("desktop", desktop_guide()))
 
 
+def test_main_persona_knows_how_to_check_connections():
+    for mode in ("native", "docker"):
+        persona = soul(HarnessConfig(runMode=mode))
+        assert "mcp__telegram__switch_account" in persona
+        assert "count_only" in persona and "connected_count" in persona
+
+
 @pytest.mark.parametrize("name,text", TEXTS)
 def test_no_macos_leftovers(name, text):
     assert "macOS" not in text

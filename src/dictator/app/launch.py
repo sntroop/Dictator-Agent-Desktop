@@ -13,7 +13,7 @@ import os
 import sys
 import time
 
-SETUP_MUTEX = "DictatorSetupMutex"           # installer/dictator.iss SetupMutex
+SETUP_MUTEX = "DictatorLocalSetupMutex"           # installer/dictator.iss SetupMutex
 AFTER_UPDATE = "--after-update"
 WAIT_FOR_SETUP = 120.0
 
@@ -47,7 +47,7 @@ def setup_running() -> bool:
 
 def _language() -> str:
     home = os.environ.get("DICTATOR_HOME") or os.path.join(
-        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Dictator")
+        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "DictatorLocal")
     try:
         with open(os.path.join(home, "config.json"), encoding="utf-8") as fh:
             lang = json.load(fh).get("language") or ""

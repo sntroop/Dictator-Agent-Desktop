@@ -150,7 +150,11 @@ def test_a_cancelled_approval_closes_its_dialog(qapp):
             fn(lambda value: fut.done() or fut.set_result(value))
             return await fut
 
-    desk = UiDesk(Bridge())
+    from PySide6.QtWidgets import QMainWindow
+
+    window = QMainWindow()
+    window.setCentralWidget(QWidget())
+    desk = UiDesk(Bridge(), window)
     req = ConfirmRequest(kind="script", title="Run a script", text="echo hi", id="req-1")
 
     async def main() -> None:
@@ -164,6 +168,39 @@ def test_a_cancelled_approval_closes_its_dialog(qapp):
         assert "req-1" not in desk._open and not dlg.isVisible()
 
     asyncio.run(main())
+    window.deleteLater()
+
+
+def test_approval_cards_wait_their_turn_and_escape_declines_once(qapp):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMainWindow
+
+    from dictator.app.approvals import ApprovalSheet
+    from dictator.contracts import ConfirmRequest
+
+    win = QMainWindow()
+    host = QWidget()
+    win.setCentralWidget(host)
+    win.resize(820, 520)
+    win.show()
+    def card(title):
+        item = ApprovalSheet(host, ConfirmRequest(kind="demo", title=title, text="Text " * 600))
+        item.present()
+        return item
+    first, second, last = [card(title) for title in ("First", "Second", "Third")]
+    qapp.processEvents()
+    assert first.isVisible() and second.isHidden() and last.isHidden()
+    assert host.rect().contains(first.card.geometry())
+    assert first.scroll.verticalScrollBar().maximum() > 0
+    second.reject()  # the paired desk answered while this one waited
+    first.always.setChecked(True)
+    QTest.keyClick(first.deny, Qt.Key.Key_Escape)
+    assert first.result_code == 0 and not first.remember and last.isVisible()
+    last.always.setChecked(True)
+    last.allow.click()
+    assert last.result_code == 1 and last.remember and not host._sheet_queue
+    win.deleteLater()
 
 
 async def test_setup_doctor_sees_a_paired_bot(tmp_path, monkeypatch):

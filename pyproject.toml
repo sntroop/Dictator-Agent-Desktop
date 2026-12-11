@@ -16,14 +16,17 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://diktator.uz"
-Source = "https://github.com/sarvarbekabdupattoyev/dictator-win"
-Issues = "https://github.com/sarvarbekabdupattoyev/dictator-win/issues"
+Homepage = "https://github.com/sntroop/Dictator-Agent-Desktop"
+Source = "https://github.com/sntroop/Dictator-Agent-Desktop"
+Issues = "https://github.com/sntroop/Dictator-Agent-Desktop/issues"
 
 # Each area owns one group. A session working on an area adds its dependencies
 # to its own group only, so parallel branches never conflict here.
 [project.optional-dependencies]
-telegram = ["telethon>=1.37"]
+telegram = [
+    "qrcode>=8,<9",
+    "telethon>=1.37",
+]
 dictation = [
     "numpy>=1.26",
     "sounddevice>=0.5",

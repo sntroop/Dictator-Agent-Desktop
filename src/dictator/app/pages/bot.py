@@ -11,14 +11,12 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox,
+    QApplication,
     QGroupBox,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -27,6 +25,8 @@ from PySide6.QtWidgets import (
 from ...core.harness import Harness
 from ..bridge import Bridge
 from ..i18n import tr
+from ..motion import Switch
+from ..settings_list import SettingsList, describe
 from ..window import page_title
 from .common import (
     confirm,
@@ -76,7 +76,7 @@ class BotPage(QWidget):
         row.addWidget(self.save_btn)
         row.addWidget(self.remove_btn)
         tl.addLayout(row)
-        self.enabled = QCheckBox(tr("bot.enabled"))
+        self.enabled = Switch(tr("bot.enabled"))
         self.enabled.toggled.connect(self.toggle)
         tl.addWidget(self.enabled)
         lay.addWidget(token_box)
@@ -90,10 +90,13 @@ class BotPage(QWidget):
         self.code = QLabel()
         self.code.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.code.setStyleSheet("font-family: Consolas, monospace; font-size: 40px; font-weight: 700; "
-                                "letter-spacing: 6px; padding: 10px; border: 1px solid palette(mid); "
-                                "border-radius: 8px;")
-        pl.addWidget(self.code)
+        self.code.setObjectName("PairingCode")
+        code_row = QHBoxLayout()
+        code_row.addWidget(self.code, 1)
+        self.copy_code = QPushButton(tr("bot.pair.copy"))
+        self.copy_code.clicked.connect(lambda: QApplication.clipboard().setText(self.code.text()))
+        code_row.addWidget(self.copy_code)
+        pl.addLayout(code_row)
         self.code_hint = QLabel()
         self.code_hint.setWordWrap(True)
         self.code_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -132,7 +135,7 @@ class BotPage(QWidget):
         approve_box = QGroupBox(tr("bot.approve.title"))
         al = QVBoxLayout(approve_box)
         al.addWidget(hint(tr("bot.approve.hint")))
-        self.approve_all = QCheckBox(tr("bot.approve.all"))
+        self.approve_all = Switch(tr("bot.approve.all"))
         self.approve_all.setChecked(bool(getattr(self.bot, "approve_all", False)))
         self.approve_all.toggled.connect(self.toggle_approve_all)
         al.addWidget(self.approve_all)
@@ -141,13 +144,9 @@ class BotPage(QWidget):
         # strangers
         lay.addWidget(section(tr("bot.security.title")))
         lay.addWidget(hint(tr("bot.security.hint")))
-        self.security = QTreeWidget()
-        self.security.setColumnCount(3)
-        self.security.setHeaderLabels([tr("tg.act.time"), tr("bot.security.who"), tr("tg.act.detail")])
-        self.security.setRootIsDecorated(False)
-        self.security.setMinimumHeight(140)
-        self.security.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.security.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.security = SettingsList(tr("bot.security.title"))
+        self.security.setMinimumHeight(120)
+        self.security.actionRequested.connect(self.security.show_detail)
         lay.addWidget(self.security, 1)
         srow = QHBoxLayout()
         srow.addStretch()
@@ -222,6 +221,7 @@ class BotPage(QWidget):
         else:
             self.owner.setText(tr("bot.pair.none"))
         self.code.setVisible(bool(code))
+        self.copy_code.setVisible(bool(code))
         self.code_hint.setVisible(bool(code))
         if code:
             self.code.setText(code)
@@ -245,13 +245,17 @@ class BotPage(QWidget):
             entries = self.bot.security_entries(200)
         except Exception:  # noqa: BLE001
             entries = []
+        scroll = self.security.verticalScrollBar().value()
         self.security.clear()
         for e in reversed(entries):
-            item = QTreeWidgetItem([local_time(e.get("date")), str(e.get("chat", "")), str(e.get("detail", ""))])
-            item.setToolTip(2, str(e.get("detail", "")))
-            self.security.addTopLevelItem(item)
-        if not entries:
-            self.security.addTopLevelItem(QTreeWidgetItem(["", tr("bot.security.empty"), ""]))
+            chat = str(e.get("chat") or "—")
+            detail = str(e.get("detail") or "")
+            stamp = local_time(e.get("date"))
+            item = QTreeWidgetItem(self.security, [chat])
+            describe(item, subtitle=detail.replace("\n", " ") or "—", badge=stamp, glyph="person")
+            item.setToolTip(0, "\n".join(filter(None, (chat, stamp, detail))))
+        self.security.verticalScrollBar().setValue(scroll)
+        self.security.set_empty_text("" if entries else tr("bot.security.empty"))
 
     # --- actions ---
     def toggle_approve_all(self, on: bool) -> None:

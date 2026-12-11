@@ -55,7 +55,7 @@ EDGE_PATHS = (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
 
 EXTENSION_ID = "mmlmfjhmonkocbjadbfplnigmagldckm"
 EXTENSION_URL = f"https://chromewebstore.google.com/detail/playwright-extension/{EXTENSION_ID}"
-GROUP_NAME = "Dictator"
+GROUP_NAME = "Dictator Local"
 GROUP_COLOR = "blue"
 TOKEN_SECRET = "chrome-extension-token"          # DPAPI secret name (not an "env:" secret: the agent never sees it)
 TOKEN_ENV = "PLAYWRIGHT_MCP_EXTENSION_TOKEN"
@@ -87,7 +87,7 @@ def node_installed() -> bool:
 
 
 def profile_dir(browser: str = "chrome") -> str:
-    return str(Path.home() / (".dictator-chrome" if browser == "chrome" else ".dictator-edge"))
+    return str(Path.home() / (".dictator-local-chrome" if browser == "chrome" else ".dictator-local-edge"))
 
 
 def user_data_dir(browser: str) -> Path:

@@ -1,3 +1,5 @@
+> Ushbu fork uchun amaldagi o‘rnatish qo‘llanmasi: [English](README.en.md). Quyida asl Windows versiyasi haqidagi qo‘llanma saqlangan.
+
 [English](README.md) | **O'zbekcha** | [Русский](README.ru.md)
 
 # Dictator for Windows

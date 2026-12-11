@@ -35,13 +35,13 @@ try {
     # CUDA libraries (~1.5 GB) only on PCs with an NVIDIA driver; Whisper runs on the CPU otherwise
     $extras = @('--extra', 'all')
     if (Test-Path (Join-Path $env:SystemRoot 'System32\nvcuda.dll')) { $extras += @('--extra', 'cuda') }
-    uv sync @extras
+    uv sync --locked @extras
 } finally { Pop-Location }
 
 $venv = Join-Path $root '.venv\Scripts'
 if (-not $NoShortcut) {
     Step "Start menyusi yorlig'i"
-    $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Dictator.lnk'
+    $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Dictator Local.lnk'
     $shell = New-Object -ComObject WScript.Shell
     $s = $shell.CreateShortcut($lnk)
     $s.TargetPath = Join-Path $venv 'dictator-app.exe'

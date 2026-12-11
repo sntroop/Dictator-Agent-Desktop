@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
-VALUE = "Dictator"
+VALUE = "DictatorLocal"
 LOGIN_FLAG = "--login"
 SETTINGS_URI = "ms-settings:startupapps"
 

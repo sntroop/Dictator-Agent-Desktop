@@ -13,7 +13,6 @@ from typing import Any
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QGridLayout,
     QGroupBox,
@@ -29,6 +28,7 @@ from ...core.harness import Harness
 from .. import theme
 from ..bridge import Bridge
 from ..i18n import STRINGS, tr
+from ..motion import Switch
 from ..window import page_title
 from .common import confirm, error_text, hint, note_label, run, run_blocking, scrolled, show_note, unavailable
 
@@ -54,9 +54,9 @@ class WindowsPage(QWidget):
 
         perm_box = QGroupBox(tr("win.perm.title"))
         pl = QVBoxLayout(perm_box)
-        self.enabled = QCheckBox(tr("win.perm.enabled"))
+        self.enabled = Switch(tr("win.perm.enabled"))
         pl.addWidget(self.enabled)
-        self.data_drives = QCheckBox(tr("win.perm.data_drives"))
+        self.data_drives = Switch(tr("win.perm.data_drives"))
         pl.addWidget(self.data_drives)
         self.grid = QGridLayout()
         self.grid.setColumnStretch(0, 1)
@@ -80,7 +80,7 @@ class WindowsPage(QWidget):
             chrome_box = QGroupBox(tr("win.chrome.title"))
             cl = QVBoxLayout(chrome_box)
             cl.addWidget(hint(tr("win.chrome.hint")))
-            self.chrome_on = QCheckBox(tr("win.chrome.enable"))
+            self.chrome_on = Switch(tr("win.chrome.enable"))
             self.chrome_on.setChecked(self.chrome.enabled())
             self.chrome_on.toggled.connect(self.toggle_chrome)
             cl.addWidget(self.chrome_on)
@@ -134,7 +134,7 @@ class WindowsPage(QWidget):
         locked_box = QGroupBox(tr("win.locked.title"))
         kl = QVBoxLayout(locked_box)
         kl.addWidget(hint(tr("win.locked.hint")))
-        self.work_locked = QCheckBox(tr("win.locked.enable"))
+        self.work_locked = Switch(tr("win.locked.enable"))
         self.work_locked.toggled.connect(self.toggle_work_locked)
         kl.addWidget(self.work_locked)
         self.locked_checks = QLabel()
@@ -145,7 +145,7 @@ class WindowsPage(QWidget):
 
         sys_box = QGroupBox(tr("win.system.title"))
         sl = QVBoxLayout(sys_box)
-        self.login = QCheckBox(tr("win.login"))
+        self.login = Switch(tr("win.login"))
         self.login.toggled.connect(self.toggle_login)
         sl.addWidget(self.login)
         self.login_note = QLabel()
@@ -153,7 +153,7 @@ class WindowsPage(QWidget):
         self.login_note.setStyleSheet("color: #e67700; margin-left: 22px;")
         self.login_note.linkActivated.connect(lambda _l: self._open_startup())
         sl.addWidget(self.login_note)
-        self.keep_awake = QCheckBox(tr("win.keep_awake"))
+        self.keep_awake = Switch(tr("win.keep_awake"))
         self.keep_awake.toggled.connect(self.toggle_keep_awake)
         sl.addWidget(self.keep_awake)
         sl.addWidget(hint(tr("win.keep_awake.hint")))

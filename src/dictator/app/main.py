@@ -50,10 +50,10 @@ class TrayApp:
         self.restart_requested = False
         harness.components["restart_app"] = self.restart
         self.bridge = Bridge(harness)
-        harness.approvals.add_desk(UiDesk(self.bridge))
         pages.register(harness)               # idempotent; main() registers right after build_harness too
         self.hud = self._attach_dictation_hud()
         self.window = MainWindow(harness, self.bridge)
+        harness.approvals.add_desk(UiDesk(self.bridge, self.window))
         self.tray = QSystemTrayIcon(make_icon(), app)
         harness.components["tray"] = self.tray          # chat notifications
         menu = QMenu()
@@ -73,7 +73,7 @@ class TrayApp:
         menu.addAction(quit_action)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self.on_tray)
-        self.tray.setToolTip("Dictator")
+        self.tray.setToolTip(tr("app.name"))
         self.tray.show()
         self.bridge.status_changed.connect(self.on_status)
         self.on_status(harness.status)
@@ -142,9 +142,9 @@ class TrayApp:
         self.start_action.setText(tr("tray.stop") if running else tr("tray.start"))
         if st.phase != self._phase:                       # the icon only changes with the phase
             self.tray.setIcon(make_icon(dot=PHASE_COLORS.get(st.phase)))
-        self.tray.setToolTip(f"Dictator — {tr('phase.' + st.phase)}")
+        self.tray.setToolTip(f"{tr('app.name')} — {tr('phase.' + st.phase)}")
         if st.phase == "failed" and self._phase != "failed":   # once per failure, not on every detail update
-            self.tray.showMessage("Dictator", st.detail or tr("phase.failed"), QSystemTrayIcon.MessageIcon.Warning)
+            self.tray.showMessage(tr("app.name"), st.detail or tr("phase.failed"), QSystemTrayIcon.MessageIcon.Warning)
         self._phase = st.phase
 
     def toggle_agent(self) -> None:
@@ -185,7 +185,7 @@ def main() -> int:
     use_system_certs()
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setApplicationName("Dictator")
+    app.setApplicationName(tr("app.name"))
     app.setStyle("Fusion")
     from ..app.wiring import build_harness
 
@@ -204,24 +204,19 @@ def main() -> int:
     pages.register(harness)
     harness.start_in_thread()
     tray = TrayApp(app, harness)
-    cfg = harness.config
-    has_key = False
-    try:
-        from .keys import has_model_key
+    from .keys import model_connected
 
-        has_key = has_model_key(harness) and cfg.providerConfigured
-    except Exception:  # noqa: BLE001
-        pass
+    has_key = model_connected(harness)
     if has_key and harness.components.get("runtime") is not None:
         tray.bridge.run_async(harness.components["runtime"].start())
     from .settings_page import needs_guide
 
     if needs_guide(harness):                          # the very first run: the step-by-step setup
-        tray.window.start_guide()
+        QTimer.singleShot(0, tray.window.start_guide)
     elif has_key:
-        tray.window.show_page("chat")
+        QTimer.singleShot(0, lambda: tray.window.show_page("chat"))
     else:
-        tray.window.show_page("model")
+        QTimer.singleShot(0, lambda: tray.window.show_page("model"))
     code = app.exec()
     lock.unlock()
     if tray.restart_requested:
@@ -244,7 +239,7 @@ def _cap_blas_threads() -> None:
         os.environ[BLAS_MARK] = "1"
 
 
-SETUP_MUTEX = "DictatorAppMutex"     # installer/dictator.iss AppMutex: Setup and Uninstall wait until Dictator quits
+SETUP_MUTEX = "DictatorLocalAppMutex"     # installer/dictator.iss AppMutex: Setup and Uninstall wait until Dictator quits
 _mutexes: list[int] = []
 
 

@@ -33,14 +33,14 @@ from . import icons, theme
 from .bridge import Bridge
 from .chatview import recolor, tool_button
 from .i18n import language, tr
-from .keys import has_model_key
+from .keys import model_connected
 from .logo import LogoBadge
+from .motion import Switch
 from .window import PAGE_LOOK, RUNNING, Avatar, ElidedLabel, SettingsShell, alive, card, muted_label
 
 # the guide's sections, in order; the first two are needed before the agent can work, the rest are optional
 GUIDE = ("model", "agent", "telegram", "bot", "dictation")
 OPTIONAL = {"telegram", "bot", "dictation"}
-LOCAL_PROVIDERS = ("ollama", "lmstudio")
 GROUPS = (
     ("settings.group.agent", ("model", "agent", "memory", "skills", "secrets")),
     ("settings.group.connections", ("telegram", "bot")),
@@ -58,8 +58,7 @@ def step_done(h: Harness, key: str) -> bool:
     """Whether a guide step is done (a broken area counts as not done, never as an error)."""
     try:
         if key == "model":
-            cfg = h.config
-            return bool(cfg.providerConfigured and (has_model_key(h) or cfg.provider in LOCAL_PROVIDERS))
+            return model_connected(h)
         if key == "agent":
             return h.status.phase == "ready"
         if key == "telegram":
@@ -121,12 +120,12 @@ class SettingsRow(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setMinimumHeight(58)
+        self.setMinimumHeight(42)
         look = PAGE_LOOK.get(key, ("blue", "info"))
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 6, 12, 6)
-        lay.setSpacing(14)
-        self.avatar = Avatar(color or look[0], glyph or look[1], "", 36)
+        lay.setContentsMargins(10, 3, 10, 3)
+        lay.setSpacing(10)
+        self.avatar = Avatar(color or look[0], glyph or look[1], "", 28, tile=True)
         lay.addWidget(self.avatar)
         col = QVBoxLayout()
         col.setSpacing(1)
@@ -146,7 +145,7 @@ class SettingsRow(QFrame):
         lay.addWidget(self.value)
         self.switch: QCheckBox | None = None
         if switch:
-            self.switch = QCheckBox()
+            self.switch = Switch()
             self.switch.setFocusPolicy(Qt.FocusPolicy.NoFocus)     # the row takes the focus and toggles it
             lay.addWidget(self.switch)
         else:
@@ -162,7 +161,7 @@ class SettingsRow(QFrame):
             f"#SettingsRow {{ border-radius: 10px; border: 2px solid transparent; }}"
             f"#SettingsRow:hover {{ background: {c.hover}; }}"
             f"#SettingsRow[focusVisible=\"true\"] {{ border-color: {c.accent}; }}"
-            f"#RowTitle {{ font-size: 10.5pt; font-weight: 600; }}"
+            f"#RowTitle {{ font-size: 13px; font-weight: 500; }}"
             f"#Chevron {{ color: {c.muted}; font-size: 17pt; padding-bottom: 3px; }}")
 
     def set_subtitle(self, text: str, alert: bool = False) -> None:
@@ -314,23 +313,27 @@ class SettingsHome(QWidget):
         # status
         head, hl = card()
         top = QHBoxLayout()
-        top.setSpacing(16)
-        top.addWidget(LogoBadge(64))
+        top.addStretch()
         col = QVBoxLayout()
         col.setSpacing(2)
-        col.addStretch()
+        col.addWidget(LogoBadge(64), 0, Qt.AlignmentFlag.AlignCenter)
         name = QLabel(tr("app.name"))
+        name.setAlignment(Qt.AlignmentFlag.AlignCenter)
         name.setObjectName("BigTitle")
         col.addWidget(name)
         self.state = QLabel()
+        self.state.setAlignment(Qt.AlignmentFlag.AlignCenter)
         col.addWidget(self.state)
         col.addStretch()
-        top.addLayout(col, 1)
+        top.addLayout(col)
+        top.addStretch()
         hl.addLayout(top)
         self.detail = muted_label()
+        self.detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         hl.addWidget(self.detail)
         row = QHBoxLayout()
+        row.addStretch()
         self.start_btn = theme.mark(QPushButton(tr("btn.start")), primary=True)
         self.stop_btn = QPushButton(tr("btn.stop"))
         self.restart_btn = QPushButton(tr("btn.restart"))
@@ -704,8 +707,8 @@ class SettingsArea(QStackedWidget):
                 return
             self._leave_guide()
         if key in self.shells:
-            self.setCurrentWidget(self.shells[key])
             self.shells[key].scroll_to_top()
+            self.setCurrentWidget(self.shells[key])
             self.shells[key].scroll.setFocus()
         else:
             self.go_home()
@@ -747,8 +750,8 @@ class SettingsArea(QStackedWidget):
         self.bars.head.setVisible(step > 0)          # the welcome page explains itself; its footer has "later"
         self.bars.foot.show()
         self.bars.show_step(step)
-        self.setCurrentWidget(shell)
         shell.scroll_to_top()
+        self.setCurrentWidget(shell)
         (self.bars.next_btn if self.bars.next_btn.isVisible() else self.bars.skip_btn).setFocus()
 
     def _leave_guide(self) -> None:

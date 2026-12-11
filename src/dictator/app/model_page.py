@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import QModelIndex, QRectF, Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,8 +28,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSizePolicy,
-    QStyledItemDelegate,
-    QStyleOptionViewItem,
     QVBoxLayout,
     QWidget,
 )
@@ -40,6 +38,7 @@ from .bridge import Bridge
 from .chatview import recolor, tool_button
 from .i18n import STRINGS, tr
 from .keys import has_model_key
+from .model_picker import ModelPicker
 from .window import card, muted_label, page_title, provider_rows
 
 CLAUDE_CODE = "claude-code"
@@ -161,18 +160,44 @@ class LinesLabel(QLabel):
         self._apply()
 
 
-class ModelDelegate(QStyledItemDelegate):
-    """The popup shows "Display name · id"; the edit field keeps the bare id."""
+class ModelCombo(QComboBox):
+    picker = None
 
-    def initStyleOption(self, option: QStyleOptionViewItem, index: QModelIndex) -> None:  # noqa: N802
-        super().initStyleOption(option, index)
-        info = index.data(INFO)
-        if isinstance(info, dict):
-            name = info.get("name") or ""
-            if info.get("tag") == "alias" and name:
-                option.text = f"{info['id']}  ·  {name}"
-            elif name and name != info["id"]:
-                option.text = f"{name}  ·  {info['id']}"
+    def showPopup(self):  # noqa: N802
+        if self.picker is not None:
+            return
+        picker = self.picker = ModelPicker(self, tr("page.model"), self._choose)
+        picker.finished.connect(self._closed)
+        self.refresh_picker()
+        picker.present()
+
+    def _choose(self, value):
+        index = self.findText(value)
+        if index >= 0:
+            self.setCurrentIndex(index)
+            self.activated.emit(index)
+        else:
+            self.setEditText(value)
+
+    def refresh_picker(self):
+        if self.picker is None:
+            return
+        rows = []
+        for i in range(self.count()):
+            value = self.itemText(i)
+            info = self.itemData(i, INFO) or {}
+            name = info.get("name")
+            title = f"{name} · {value}" if name and name != value else value
+            rows.append((value, title, self.itemData(i, Qt.ItemDataRole.ToolTipRole)))
+        typed = self.currentText().strip()
+        if typed and self.findText(typed) < 0:
+            rows.insert(0, (typed, typed, ""))
+        self.picker.fill(rows, typed)
+
+    def _closed(self):
+        self.picker.deleteLater()
+        self.picker = None
+        self.hidePopup()
 
 
 class ModelPage(QWidget):
@@ -203,12 +228,11 @@ class ModelPage(QWidget):
         for pid, title, _url, _m, _page in provider_rows():
             self.provider.addItem(tr("chatgpt.title") if pid == "chatgpt" else title, pid)
         self.provider.addItem(tr("cc.title"), CLAUDE_CODE)
-        self.model = QComboBox()
+        self.model = ModelCombo()
         self.model.setEditable(True)
         self.model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.model.setMinimumContentsLength(14)
-        self.model.setItemDelegate(ModelDelegate(self.model))
         self.model.setMaxVisibleItems(14)
         completer = QCompleter(self.model.model(), self.model)
         completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
@@ -468,6 +492,7 @@ class ModelPage(QWidget):
             want = str(result.get("current") or (models[0]["id"] if models else ""))
         self.model.setEditText(want)
         self.model.blockSignals(False)
+        self.model.refresh_picker()
         source, error = result.get("source"), result.get("error") or ""
         if source == "live" or (pid == CLAUDE_CODE and not error):
             self._list_note = tr("model.list.live", n=len(models)) if pid != CLAUDE_CODE else ""

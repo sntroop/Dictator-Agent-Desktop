@@ -42,14 +42,14 @@
 ; The mutex the running app holds (dictator.app.main SETUP_MUTEX) and how long an update waits for the old app to
 ; exit. Overridable only so the update mode can be tested next to a running Dictator.
 #ifndef AppMutexName
-  #define AppMutexName "DictatorAppMutex"
+  #define AppMutexName "DictatorLocalAppMutex"
 #endif
 #ifndef OldAppWaitSeconds
   #define OldAppWaitSeconds "120"
 #endif
 
-#define AppName "Dictator"
-#define AppGuid "6B0E6F7C-3A0B-4F7E-9C1D-2E5A8D4B7F10"
+#define AppName "Dictator Local"
+#define AppGuid "90E02E79-6101-40F0-A6CB-CCA2B65482D1"
 #define UvVersion "0.13.5"
 #define UvSha256 "a38b8d1902b7cfbc76b423ba1bb456f623f42064cdc72628b6075b89afd1019a"
 #define UvSize "15264056"
@@ -63,7 +63,7 @@
 #define PySha256 "aac5d331fc3307343f95928fdbea4583f0d53973d08c7e1d081884fbd229a0e1"
 #define PySize "21990627"
 #define VcRedistUrl "https://aka.ms/vs/17/release/vc_redist.x64.exe"
-#define AumId "Telegram.Dictator"
+#define AumId "Dictator.Local"
 
 [Setup]
 AppId={{{#AppGuid}}
@@ -106,7 +106,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 ArchiveExtraction=full
 AppMutex={#AppMutexName},Global\{#AppMutexName}
-SetupMutex=DictatorSetupMutex,Global\DictatorSetupMutex
+SetupMutex=DictatorLocalSetupMutex,Global\DictatorLocalSetupMutex
 CloseApplications=no
 ChangesEnvironment=yes
 ShowLanguageDialog=yes

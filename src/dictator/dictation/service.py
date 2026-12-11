@@ -195,6 +195,8 @@ class DictationService:
 
     def stop(self) -> None:
         if not self._started:
+            if self.worker.status.state != "stopped":
+                self.worker.stop()  # chat dictation also starts Whisper with the global shortcut switched off
             return
         self._started = False
         self._stop_controller.set()
@@ -225,6 +227,10 @@ class DictationService:
         self._awake.active.clear()
         self._awake.set(0, False)
         self._set_status()
+
+    def chat_capture(self, on_full, on_lost):
+        from .chat_capture import ChatCapture
+        return ChatCapture(self, on_full, on_lost)
 
     def start_dictation(self) -> None:
         """Menu "Start dictation": intentional at once; the next shortcut press finishes it."""

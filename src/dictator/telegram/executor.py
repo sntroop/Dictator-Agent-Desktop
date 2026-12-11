@@ -1024,11 +1024,20 @@ class TelethonExecutor:
         if self.default_account is None:
             self.default_account = key
 
+    def account_inventory(self) -> dict[str, Any]:
+        accounts = [
+            {"id": key, "name": acct.display, "username": acct.username, "connected": acct.connected,
+             "incoming_since_connection": getattr(acct, "received", 0)}
+            for key, acct in self.accounts.items()
+        ]
+        return {"current": self.default_account, "accounts": accounts,
+                "connected_count": sum(item["connected"] for item in accounts)}
+
     def _account(self, key: str | None, *, required: bool = True) -> Any:
         if key and "-" in key and not key.startswith("-"):
             key = key.split("-", 1)[0]  # assistant chat id "<accountId>-<conversation>"
         account = self.accounts.get(key or "") if key else None
-        if account is None:
+        if account is None and not key:
             account = self.accounts.get(self.default_account or "")
         if account is None and required:
             raise TelegramActionError("No Telegram account is signed in. The user can sign in in Dictator › Telegram.")
@@ -1055,6 +1064,14 @@ class TelethonExecutor:
         reason = self.why_unavailable(action)
         if reason:
             raise TelegramActionError(reason)
+        if action == "switch_account":
+            selection = P(action, params or {})
+            if selection.bool("count_only"):
+                if selection.str("account"):
+                    raise TelegramActionError("Use count_only without account to read the current count.")
+                return {"connected_count": sum(acct.connected for acct in self.accounts.values())}
+            if not selection.str("account"):
+                return self.account_inventory()
         acct = self._account(account)
         if not acct.connected:
             await acct.ensure_connected()

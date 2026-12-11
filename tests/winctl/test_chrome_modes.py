@@ -33,7 +33,7 @@ def test_own_chrome_works_in_its_named_tab_group(tmp_path):
     args = plan.args()
     assert "--extension" in args and value(args, "--browser") == "chrome"
     assert value(args, "--profile-dir-name") == "Profile 2"
-    assert value(args, "--session-name") == "Dictator" and value(args, "--session-color") == "blue"
+    assert value(args, "--session-name") == "Dictator Local" and value(args, "--session-color") == "blue"
     assert "--user-data-dir" not in args and "--isolated" not in args
 
 
@@ -41,7 +41,7 @@ def test_without_the_extension_it_falls_back_to_a_separate_window(tmp_path):
     p = prefs(tmp_path, profiles=())
     plan = p.plan()
     assert plan.kind == "profile" and plan.reason == "no-extension"
-    assert value(plan.args(), "--user-data-dir").endswith(".dictator-chrome") and "--extension" not in plan.args()
+    assert value(plan.args(), "--user-data-dir").endswith(".dictator-local-chrome") and "--extension" not in plan.args()
     p.set_mode("auto-incognito")
     assert p.plan().kind == "incognito" and "--isolated" in p.plan().args()
 
@@ -61,7 +61,7 @@ def test_edge_when_there_is_no_chrome(tmp_path):
     p = prefs(tmp_path, chrome_ok=False, profiles=())
     plan = p.plan()
     assert plan.browser == "msedge" and value(plan.args(), "--browser") == "msedge"
-    assert value(plan.args(), "--user-data-dir").endswith(".dictator-edge")
+    assert value(plan.args(), "--user-data-dir").endswith(".dictator-local-edge")
     own = prefs(tmp_path, chrome_ok=False).plan()
     assert own.kind == "own" and own.browser == "msedge"
 

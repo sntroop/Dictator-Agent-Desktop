@@ -26,6 +26,8 @@ concurrency:
 
 jobs:
   deploy:
+    # The bundled site and custom domain belong to the upstream Windows project.
+    if: github.repository == 'sarvarbekabdupattoyev/dictator-win'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

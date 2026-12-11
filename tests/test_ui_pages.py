@@ -62,6 +62,140 @@ def _texts(widget: QWidget) -> str:
     return "\n".join(lbl.text() for lbl in widget.findChildren(QLabel))
 
 
+def test_dock_page_motion_and_retargeting(harness, bridge, qapp, monkeypatch):
+    from PySide6.QtCore import QAbstractAnimation
+
+    from dictator.app import theme
+    from dictator.app.motion import SlidingTabs
+    from dictator.app.window import MainWindow
+
+    monkeypatch.setattr(theme, "reduced_motion", lambda: False)
+    win = MainWindow(harness, bridge)
+    win.side.tabs["chat"].click()
+    win.show()
+    qapp.processEvents()
+    slide, pill = win.pane_motion.slide, win.side.indicator
+    chat, accounts, settings = (win.side.tabs[key] for key in ("chat", "telegram", "settings"))
+    assert pill.geometry() == chat.geometry()
+    accounts.click()
+    assert slide.isVisible() and slide.forward and not slide.after.isNull()
+    slide.clock.setCurrentTime(100)
+    pill.clock.setCurrentTime(100)
+    assert chat.x() < pill.x() < accounts.x()
+    intermediate = slide.grab().toImage()
+    settings.click()
+    assert slide.forward and slide.before.toImage() == intermediate
+    accounts.click()
+    assert not slide.forward and win.settings.current_key() == "telegram"
+    chat.click()
+    assert not slide.forward
+    slide.clock.setCurrentTime(slide.clock.duration())
+    pill.clock.setCurrentTime(pill.clock.duration())
+    assert slide.isHidden() and slide.before.isNull() and pill.geometry() == chat.geometry()
+
+    accounts.click()
+    slide.clock.setCurrentTime(slide.clock.duration())
+    tabs = win.settings.currentWidget().findChild(SlidingTabs)
+    tabs.setCurrentIndex(1)
+    assert tabs.motion.slide.isVisible()
+    tabs.motion.slide.clock.setCurrentTime(tabs.motion.slide.clock.duration())
+
+    monkeypatch.setattr(theme, "reduced_motion", lambda: True)
+    chat.click()
+    assert slide.isHidden() and pill.clock.state() == QAbstractAnimation.State.Stopped
+    assert pill.geometry() == chat.geometry()
+    win.hide()
+    win.deleteLater()
+
+
+def test_switch_keyboard_and_blocked_state_rollback(qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from dictator.app import theme
+    from dictator.app.motion import Switch
+
+    monkeypatch.setattr(theme, "reduced_motion", lambda: False)
+    switch = Switch("Test")
+    switch.show()
+    qapp.processEvents()
+    QTest.keyClick(switch, Qt.Key.Key_Space)
+    switch.clock.setCurrentTime(55)
+    assert switch.isChecked() and 0 < switch.position < 1
+    halfway = switch.position
+    switch.blockSignals(True)
+    switch.setChecked(False)
+    switch.blockSignals(False)
+    switch.grab()
+    assert switch.clock.startValue() == halfway and switch.clock.endValue() == 0.0
+    switch.clock.setCurrentTime(switch.clock.duration())
+    assert switch.position == 0
+    monkeypatch.setattr(theme, "reduced_motion", lambda: True)
+    switch.click()
+    assert switch.position == 1
+    switch.close()
+
+
+def test_bubble_animation_only_for_new_messages(qapp, monkeypatch):
+    from dictator.app import theme
+    from dictator.app.chatview import MessageView
+
+    monkeypatch.setattr(theme, "reduced_motion", lambda: False)
+    view = MessageView()
+    view.show()
+    qapp.processEvents()
+    entry = {"role": "user", "text": "Example"}
+    view.set_messages([entry])
+    assert view.rows[-1][2].graphicsEffect() is None
+    assert view.add(entry).graphicsEffect() is not None
+    view.set_live("first")
+    effect = view.live.graphicsEffect()
+    assert effect is not None
+    view.set_live("first and second")
+    assert view.live.graphicsEffect() is effect
+    view.set_live(None)
+    assert view.add(entry, animate=False).graphicsEffect() is None
+    monkeypatch.setattr(theme, "reduced_motion", lambda: True)
+    assert view.add(entry).graphicsEffect() is None
+    view.close()
+    view.deleteLater()
+
+
+def test_chat_activity_is_live_expandable_and_restored(harness, bridge, qapp):
+    from dictator.app.turn_activity import TurnActivity
+    from dictator.app.window import ChatPage
+
+    page = ChatPage(harness, bridge)
+    msg = {"role": "user", "text": "test", "at": 123}
+    page.view.add(msg)
+    page._turn_message = msg
+    page.busy = True
+    page._line({"queued": True, "position": 2})
+    assert "2" in page.progress
+    page._line({"started": True})
+    page._line({"progress": {"type": "tool", "id": "1", "tool": "read_file", "status": "running", "label": "my_file.txt"}})
+    assert "my_file.txt" in page.progress
+    page._line({"progress": {"type": "tool", "id": "2", "tool": "terminal", "status": "running", "label": "test"}})
+    page._line({"progress": {"type": "tool", "id": "2", "tool": "terminal", "status": "failed",
+                             "command": "test", "exit_code": 1, "output": "example error"}})
+    assert "my_file.txt" in page.progress
+    panel = page.view.activity
+    assert not panel.head.isChecked() and "my_file.txt" in panel.head.text()
+    panel.head.click()
+    assert len(panel.rows) == 2 and not panel.rows[0].button.isCheckable()
+    panel.rows[1].button.click()
+    assert "example error" in panel.rows[1].detail.toPlainText()
+    page._line({"stopped": True})
+    page._finished()
+    assert msg["steps"][0]["status"] == "stopped"
+    page.view.set_messages([msg])
+    restored = page.view.findChild(TurnActivity)
+    assert not restored.head.isChecked()
+    restored.head.click()
+    assert restored.rows[1].step["exit_code"] == 1
+    page.deleteLater()
+
+
 def test_register_sets_every_factory(harness):
     for key in PAGES:
         assert callable(harness.components[key])
@@ -116,6 +250,45 @@ def test_main_window_shows_area_pages(harness, bridge, qapp):
     win.hide()
     win.deleteLater()
     qapp.processEvents()
+
+
+def test_qr_errors_use_the_window_language(harness, bridge, monkeypatch):
+    from dictator.app.pages import telegram
+
+    monkeypatch.setattr(telegram, "language", lambda: "ru")
+    account = harness.components["telegram_accounts"].primary
+    account.set_api(123, "ab" * 16)
+    tab = telegram.AccountTab(harness, bridge, account)
+    tab.render(account._fail("login.qr_expired"))
+    assert "Срок действия QR-кода истёк" in tab.message.text()
+    tab.deleteLater()
+
+
+def test_add_account_button_opens_new_qr_with_existing_api(harness, bridge, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from dictator.app.pages import telegram
+
+    group = harness.components["telegram_accounts"]
+    group.primary.set_api(123, "ab" * 16)
+    group.primary.known_id = group.primary.key = "123"
+    group.primary.state, group.primary.display = "ready", "First"
+    group.primary.client = Mock()
+    page = telegram.AccountTab(harness, bridge, group.primary)
+    pending = group.new_login()
+    pending.begin_qr_login = AsyncMock(return_value={"state": "qr_waiting", "api_configured": True,
+                                                     "qr_url": "tg://login?token=only-a-test"})
+    import asyncio
+
+    monkeypatch.setattr(telegram, "run", lambda bridge, widget, coro, done: done(asyncio.run(coro)))
+    page.add_btn.click()
+    assert page.account is pending and page.selector.count() == 2
+    assert page.api_box.isHidden() and not page.qr_row.isHidden()
+    assert not page.qr_image.pixmap().isNull()
+    pending.begin_qr_login.assert_awaited_once()
+    page.selector.setCurrentRow(0)
+    assert page.account is group.primary and group.primary.connected
+    page.deleteLater()
 
 
 def test_telegram_permission_tightening_saves_without_asking(harness, bridge):
@@ -216,6 +389,46 @@ def test_messages_for_desktop_chats_are_delivered(harness, bridge, qapp):
     qapp.processEvents()
 
 
+def test_inline_rules_apply_only_visible_actions_and_restore_groups(harness, qapp, monkeypatch):
+    from PySide6.QtWidgets import QMenu
+
+    from dictator.app.i18n import tr
+    from dictator.app.pages.telegram import ACTION_ROLE, PermissionsTab
+    from dictator.app.settings_list import BADGE
+
+    store = harness.components["telegram_permissions"]
+    page = PermissionsTab(harness, store)
+    group = page.tree.topLevelItem(0)
+    group.setExpanded(True)
+    child = group.child(0)
+    key = child.data(0, ACTION_ROLE)
+    before = store.load()
+    page.search.setText(key)
+    visible = {group.child(j).data(0, ACTION_ROLE) for j in range(group.childCount()) if not group.child(j).isHidden()}
+    assert key in visible and len(visible) < group.childCount()
+    page.rule_menu(group)
+    menu = page.tree.findChild(QMenu)
+    next(a for a in menu.actions() if a.text() == tr("rule.deny")).trigger()
+    menu.close()
+    after = store.load()
+    assert child.data(0, BADGE) == tr("rule.deny")
+    for j in range(group.childCount()):
+        action = group.child(j).data(0, ACTION_ROLE)
+        assert after.rule(action) == ("deny" if action in visible else before.rule(action))
+    monkeypatch.setattr("dictator.app.pages.telegram.confirm", lambda *args, **kwargs: False)
+    page.rule_menu(child)
+    menu = next(m for m in page.tree.findChildren(QMenu) if m.isVisible())
+    next(a for a in menu.actions() if a.text() == tr("rule.allow")).trigger()
+    assert store.load().rule(key) == "deny"
+    menu.close()
+    page.search.setText("no-matching-action")
+    assert page.tree.empty_text
+    page.search.clear()
+    assert group.isExpanded() and not page.tree.empty_text
+    page.deleteLater()
+    qapp.processEvents()
+
+
 def test_schedules_page_lists_jobs(harness, bridge, qapp):
     import datetime as dt
 
@@ -238,15 +451,21 @@ def test_schedules_page_marks_an_acting_watch_and_can_calm_it(harness, bridge, q
     item = hub.automations.watch("-100200", title="Hujjatlar", instructions="Havolani yuklab, javob qilib yubor.",
                                  report_to="local-1", act=True)
     page = SchedulesPage(harness, bridge, hub)
+    from PySide6.QtWidgets import QMenu
+
+    from dictator.app.i18n import tr
+    from dictator.app.settings_list import GLYPH
+
     row = page.tree.topLevelItem(0)
-    assert row.text(0) == "⚡ Hujjatlar" and row.toolTip(0).startswith("⚡")
-    page.tree.setCurrentItem(row)
-    qapp.processEvents()
-    assert not page.calm_btn.isHidden()
-    page.calm_btn.click()
-    qapp.processEvents()
+    assert row.text(0) == "Hujjatlar" and row.data(0, GLYPH) == "bolt"
+    page.tree.activate_row(row)
+    menu = page.tree.findChild(QMenu)
+    calm = next(action for action in menu.actions() if action.text() == tr("sched.stop_acting"))
+    page.refresh()  # the timer may rebuild all rows while this menu is visible
+    calm.trigger()
+    menu.close()
     assert hub.automations.store.find(item.id).act is False
-    assert page.tree.topLevelItem(0).text(0) == "👁 Hujjatlar" and page.calm_btn.isHidden()
+    assert page.tree.topLevelItem(0).data(0, GLYPH) == "monitors"
     page.deleteLater()
     qapp.processEvents()
 
@@ -495,8 +714,129 @@ def test_slash_command_without_an_agent_explains_instead_of_crashing(harness, br
 
 
 
+def test_unconfigured_chat_opens_model_settings_and_keeps_draft(harness, bridge, qapp, monkeypatch):
+    from dictator.app import window as w
+
+    pages = []
+    monkeypatch.setattr(w, "confirm_box", lambda *_: True)
+    page = w.ChatPage(harness, bridge, open_page=pages.append)
+    harness.set_status("ready")
+    page.input.setPlainText("draft")
+    page.send()
+    assert pages == ["model"] and page.input.toPlainText() == "draft"
+    assert not page.busy and not page.messages
+    page.deleteLater()
+
+
+@pytest.mark.parametrize("phase", ["starting", "provisioning", "stopping"])
+def test_chat_explains_transition_without_dispatch(harness, bridge, qapp, monkeypatch, phase):
+    from dictator.app import window as w
+
+    harness.config_store.set(provider="ollama", providerConfigured=True)
+    harness.set_status(phase)
+    shown = []
+    monkeypatch.setattr(w.QMessageBox, "information", lambda _parent, _title, msg: shown.append(msg))
+    page = w.ChatPage(harness, bridge)
+    page.input.setPlainText("draft")
+    page.send()
+    assert shown == [w.tr("chat.preparing" if phase == "provisioning" else "chat." + phase)]
+    assert page.input.toPlainText() == "draft" and not page.busy
+    page.deleteLater()
+
+
+def test_chat_starts_stopped_runtime_and_keeps_draft(harness, bridge, qapp, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from dictator.app import window as w
+
+    harness.config_store.set(provider="ollama", providerConfigured=True)
+    runtime = harness.components["runtime"]
+    start = AsyncMock(return_value=True)
+    monkeypatch.setattr(runtime, "start", start)
+    monkeypatch.setattr(w, "confirm_box", lambda *_: True)
+    monkeypatch.setattr(bridge, "run_async", lambda task: asyncio.run(task))
+    page = w.ChatPage(harness, bridge)
+    page.input.setPlainText("draft")
+    page.send()
+    start.assert_awaited_once()
+    assert not page.busy and page.input.toPlainText() == "draft"
+    page.deleteLater()
+
+
+def test_fork_desktop_has_no_upstream_updater(tmp_path, monkeypatch, qapp):
+    from dictator.app.wiring import build_harness
+
+    monkeypatch.setenv("DICTATOR_HOME", str(tmp_path / "local"))
+    assert "updater" not in build_harness().components
+
+
+def test_model_picker_motion_and_checkmark_only(harness, bridge, qapp, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QVBoxLayout
+
+    from dictator.app import theme
+    from dictator.app.model_page import ModelCombo
+    from dictator.app.settings_list import TRAILING
+    from dictator.app.window import SettingsShell
+
+    monkeypatch.setattr(theme, "reduced_motion", lambda: False)
+    content = QWidget()
+    content.setMinimumHeight(700)
+    layout = QVBoxLayout(content)
+    combo = ModelCombo()
+    combo.setEditable(True)
+    combo.addItems(["alpha", "beta"])
+    layout.addWidget(combo)
+    layout.addStretch()
+    shell = SettingsShell("model", "Models", content)
+    shell.resize(550, 400)
+    shell.show()
+    qapp.processEvents()
+    heading = shell.top.heading
+    origin = heading.title_rect(0).x()
+    shell.scroll.verticalScrollBar().setValue(100)
+    heading.clock.setCurrentTime(100)
+    assert 0 < heading.progress < 1 and heading.title_rect(heading.progress).x() > origin
+    in_motion = heading.grab().toImage()
+    speed = heading.velocity
+    heading.velocity = 0.0
+    assert in_motion != heading.grab().toImage()
+    heading.velocity = speed
+    shell.frost.capture()
+    frost = shell.frost.image.toImage()
+    assert frost.hasAlphaChannel() and frost.pixelColor(10, shell.top.height() - 1).alpha() < 10
+    heading.clock.setCurrentTime(heading.clock.duration())
+    shell.scroll_to_top()
+    heading.clock.setCurrentTime(heading.clock.duration())
+    assert heading.title_rect(heading.progress).x() == origin
+    combo.showPopup()
+    picker = combo.picker
+    picker.animation.setCurrentTime(65)
+    assert 0 < picker.progress < 1 and not picker.grab().isNull()
+    picker.animation.setCurrentTime(picker.animation.duration())
+    first, second = (picker.list.topLevelItem(i) for i in (0, 1))
+    assert first.isSelected() and first.data(0, TRAILING) == "check" and not second.data(0, TRAILING)
+    pic = picker.list.viewport().grab()
+    image = pic.toImage()
+    x = image.width() // 2
+    def background(row):
+        y = round(picker.list.visualItemRect(row).center().y() * pic.devicePixelRatio())
+        return image.pixelColor(x, y)
+    assert background(first) == background(second)
+    picker.search.setText("missing")
+    assert picker.list.empty_text and picker.list.currentItem() is None
+    picker.search.setText("beta")
+    QTest.keyClick(picker.search, Qt.Key.Key_Return)
+    assert combo.currentText() == "beta" and combo.picker is None
+    shell.deleteLater()
+    qapp.processEvents()
+
+
 def test_chat_header_sets_this_chats_model_and_bypass(harness, bridge, qapp, monkeypatch):
     from dictator.app import window as w
+    from dictator.app.i18n import tr
 
     harness.components["seal"].migrate()                 # the app does this at start (bypass "on" is sealed)
     harness.config_store.set(provider="openrouter", model="anthropic/claude-sonnet-5.5")
@@ -505,22 +845,24 @@ def test_chat_header_sets_this_chats_model_and_bypass(harness, bridge, qapp, mon
     assert page.model_button.text() == "claude-sonnet-5.5"
     button = page.model_button
     button._models, button._loaded_for = [{"id": "openai/gpt-5.5"}, {"id": "google/gemini-3-pro"}], "openrouter"
-    button._fill()
-    texts = [a.text() for a in button.menu().actions()]
+    button.click()
+    picker = button.picker
+    texts = [picker.list.topLevelItem(i).text(0) for i in range(picker.list.topLevelItemCount())]
     assert any("anthropic/claude-sonnet-5.5" in t for t in texts) and "google/gemini-3-pro" in texts
-    next(a for a in button.menu().actions() if a.text() == "openai/gpt-5.5").trigger()
+    picker.search.setText("gpt-5.5")
+    picker.return_action()
     assert harness.chat_settings.model_for("local-7", "openrouter") == "openai/gpt-5.5"
     assert page.model_button.text() == "gpt-5.5" and other.model_button.text() == "claude-sonnet-5.5"
 
     asked: list[str] = []
     monkeypatch.setattr(w, "confirm_box", lambda *a, **k: asked.append(a[1]) or False)
-    page.bypass_button.choose("on")                     # declined: nothing changes
+    page.permission_menu.choose("on")                     # declined: nothing changes
     assert asked and harness.chat_settings.bypass_choice("local-7") == "default"
     monkeypatch.setattr(w, "confirm_box", lambda *a, **k: True)
-    page.bypass_button.choose("on")
-    assert harness.bypass_permissions("local-7") and page.bypass_button.text().startswith("⚡ ")
-    assert not harness.bypass_permissions("local-8") and other.bypass_button.text() == "⚡"
-    page.bypass_button.choose("default")
+    page.permission_menu.choose("on")
+    assert harness.bypass_permissions("local-7") and tr("bypass.badge") in page.permission_menu.title()
+    assert not harness.bypass_permissions("local-8") and tr("bypass.badge") not in other.permission_menu.title()
+    page.permission_menu.choose("default")
     assert not harness.bypass_permissions("local-7")
     for p in (page, other):
         p.deleteLater()
@@ -586,6 +928,63 @@ def test_attachments_respect_the_message_limits(harness, bridge, qapp, monkeypat
     assert notices and "b.txt" in notices[0]
     page.deleteLater()
     qapp.processEvents()
+
+
+def test_paste_remove_send_and_reopen_media(harness, bridge, qapp, monkeypatch, tmp_path):
+    from PySide6.QtCore import QMimeData
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QToolButton
+
+    from dictator.app import attachments, window
+
+    page = window.ChatPage(harness, bridge)
+    page.show()
+    qapp.processEvents()
+    image = QImage(320, 160, QImage.Format.Format_RGB32)
+    image.fill(0xff3176b0)
+    source = QMimeData()
+    source.setImageData(image)
+    assert page.input.canInsertFromMimeData(source)
+    page.input.insertFromMimeData(source)
+    photo = page.attachments[0]
+    assert page.preview.isVisible() and page.preview.files == [photo] and not page.messages
+    page.preview.caption.setPlainText("Local caption")
+    page.preview.reject()
+    assert page.preview is None and page.input.toPlainText() == "Local caption"
+    assert not page.strip.tiles[0].photo.isNull() and page.bar.has_files
+
+    doc = tmp_path / "notes.txt"
+    doc.write_bytes(b"exact original")
+    page.add_files([str(doc)] * 2)
+    page.strip.tiles[1].findChild(QToolButton).click()
+    assert len(page.strip.tiles) == 2 and page.attachments[0] is photo
+
+    monkeypatch.setattr(page, "_can_send", lambda _: True)
+    monkeypatch.setattr(bridge, "run_async", lambda coro, callback: coro.close())
+    page.strip.review.click()
+    assert page.preview.isVisible()
+    page.preview.send.click()
+    assert page.preview is None and not page.strip.isVisible() and not page.bar.has_files
+    assert page.messages[-1]["text"] == "Local caption"
+    bubble = next(b for _role, _row, b in reversed(page.view.rows) if b is not None)
+    assert bubble.label.text() == "Local caption" and len(bubble.media) == 2
+    uploads = harness.components["uploads"].add_many(page.messages[-1]["attachments"])
+    refs = [{"id": u.id, "name": u.name, "mime_type": u.mime, "size": len(u.data)} for u in uploads]
+    page._line({"attachments": refs, "at": 1234})
+    assert page.messages[-1]["attachments"] == refs and all("data" not in tile.file for tile in bubble.media)
+    page.view.set_messages(page.messages)
+    picture, document = page.view.rows[-1][2].media
+    assert picture.photo.size() == image.size()
+    picture.click()
+    viewer = page.findChild(attachments.PhotoViewer)
+    assert viewer and viewer.photo.size() == image.size()
+    viewer.close()
+    output = tmp_path / "saved.txt"
+    monkeypatch.setattr(attachments.QFileDialog, "getSaveFileName", lambda *_: (str(output), ""))
+    document.click()
+    assert output.read_bytes() == doc.read_bytes()
+    page.hide()
+    page.deleteLater()
 
 
 def test_secret_names_are_validated(harness, bridge, qapp, monkeypatch):
@@ -657,6 +1056,272 @@ def test_chat_list_holds_only_conversations_and_the_pinned_pages(harness, bridge
     for key in ("home", "model", "agent", "telegram", "bot", "dictation", "windows", "memory", "secrets", "about"):
         assert key not in win.keys
     assert win.keys[win.nav.currentRow()] == "chat:local-1"   # opens on the newest chat, not a pinned page
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_composer_uses_model_capabilities_and_real_effort_setting(harness, bridge, qapp):
+    from dictator.app.window import ChatPage
+
+    harness.config_store.set(provider="openai", model="gpt-5.1", effort="high")
+    page = ChatPage(harness, bridge)
+    page.show()
+    effort = page.effort_button
+    assert page.bar.isAncestorOf(page.model_button) and page.bar.isAncestorOf(effort)
+    assert effort.isVisible() and effort.text() == effort.label("high")
+    effort._fill()
+    next(action for action in effort.menu().actions() if action.text() == effort.label("low")).trigger()
+    assert harness.config.effort == "low" and effort.text() == effort.label("low")
+    harness.config_store.set(provider="custom", model="gpt-6.1-terra")
+    page.show_header()
+    assert effort.isVisible() and effort.text() == effort.label("low")
+    harness.config_store.set(provider="custom", model="local")
+    page.show_header()
+    assert effort.isHidden()
+    page.close()
+    page.deleteLater()
+
+
+def test_sidebar_project_members_and_agent_survive_reopen(harness, bridge, qapp, monkeypatch):
+    from PySide6.QtCore import QTimer
+
+    from dictator.app import window as w
+
+    win = w.MainWindow(harness, bridge)
+    monkeypatch.setattr(w, "ask_text", lambda *a, **kw: "Notes")
+    win.side.projects.add.click()
+    chat = win.chat.chat
+    assert "Notes" in win.chat.top.subtitle.full_text()
+    assert win.projects.owner(chat) == "Notes" and win.chat_ids().count(chat) == 1
+    win.chat.compose_button.click()
+    assert win.chat.chat != chat and win.projects.owner(win.chat.chat) == "Notes"
+    win.side.new_row.click()
+    assert win.chat.chat != chat
+    win.move_chat(win.chat.chat, "Notes")
+    def fill_agent():
+        editor = win.findChild(w.AgentEditor)
+        ok = editor.create_button
+        assert not ok.isEnabled()
+        editor.name.setText("Reviewer")
+        editor.instructions.setPlainText("Find missing dates.")
+        ok.click()
+    QTimer.singleShot(0, fill_agent)
+    win.side.agents.add.click()
+    agent = harness.components["automation"].agents.find("Reviewer")
+    assert win.chat.chat == agent.chat_key and win.chat.top.title.full_text() == agent.name
+    win.side.search.setText("review")
+    assert win.side.agents.tree.topLevelItemCount() == 1
+    second = w.MainWindow(harness, bridge)
+    assert chat in second.holders and len(second.projects.folders["Notes"]) == 3
+    second.open_library_chat(chat)
+    assert second.chat.chat == chat
+    second.move_chat(chat, None)
+    assert second.projects.owner(chat) is None and not second.nav.isRowHidden(second.keys.index("chat:" + chat))
+    for window in (win, second):
+        window.hide()
+        window.deleteLater()
+    qapp.processEvents()
+
+
+def test_chat_microphone_returns_to_its_draft_and_cancels_on_navigation(harness, bridge, qapp, monkeypatch):
+    import asyncio
+    from threading import Event
+    from types import SimpleNamespace
+
+    from dictator.app.window import MainWindow
+
+    class Capture:
+        def __init__(self):
+            self.cancelled = Event()
+            self.open = False
+
+        def start(self):
+            self.open = True
+
+        def close(self):
+            self.open = False
+
+        async def finish(self):
+            self.close()
+            return "Билеты куплены"
+
+    capture = Capture()
+    harness.components["dictation"] = SimpleNamespace(
+        chat_capture=lambda *_: capture, worker=SimpleNamespace(status=SimpleNamespace(state="ready")))
+    def run(coro, done=None):
+        result = asyncio.run(coro)
+        if done:
+            done(result)
+    monkeypatch.setattr(bridge, "run_async", run)
+    win = MainWindow(harness, bridge)
+    win.show_page("local-1")
+    page = win.chat
+    bar = page.bar
+    assert bar.mic.isVisible() and not bar.send_btn.isVisible()
+    bar.mic.click()
+    assert capture.open and bar.voice_state == "recording" and bar.voice_note.isVisible()
+    bar.input.send.emit()
+    assert bar.voice_state == "recording"
+    bar.mic.click()
+    assert not capture.open and not bar.voice_state
+    assert bar.input.toPlainText() == "Билеты куплены" and bar.send_btn.isVisible()
+    assert not page.messages
+    bar.mic.click()
+    win.new_chat()
+    assert capture.cancelled.is_set() and not capture.open and not bar.voice_state
+    assert bar.input.toPlainText() == "Билеты куплены" and not win.chat.input.toPlainText()
+    win.hide()
+    win.deleteLater()
+
+
+def test_dropdown_windows_clip_corners_after_open_and_resize(harness, bridge, qapp):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QComboBox, QMenu
+
+    from dictator.app import theme
+    from dictator.app.window import MainWindow
+
+    theme.apply(qapp)
+    win = MainWindow(harness, bridge)
+    win.show()
+    win.show_page("local-1")
+    menu = win.chat.effort_button.menu()
+    menu.addAction("Initial")
+    submenu = QMenu(win)
+    submenu.addAction("Action")
+    combo = QComboBox(win)
+    combo.addItems(["First", "Second"])
+    try:
+        for popup in (menu, submenu, combo.view().window()):
+            if popup is combo.view().window():
+                combo.showPopup()
+            else:
+                popup.popup(QPoint(30, 30))
+            qapp.processEvents()
+            for width in (popup.width(), popup.width() + 23):
+                popup.resize(width, popup.height())
+                qapp.processEvents()
+                region = popup.mask()
+                assert region.contains(popup.rect().center())
+                assert not any(region.contains(point) for point in (
+                    popup.rect().topLeft(), popup.rect().topRight(), popup.rect().bottomRight()))
+            popup.hide()
+    finally:
+        combo.hidePopup()
+        win.hide()
+        win.deleteLater()
+
+
+def test_provider_rows_and_popup_stay_rounded_during_motion(qapp, monkeypatch):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QComboBox, QVBoxLayout
+
+    from dictator.app import theme
+    from dictator.app.menu_motion import MenuExit
+
+    monkeypatch.setattr(theme, "reduced_motion", lambda: False)
+    theme.apply(qapp)
+    host = QWidget()
+    host.resize(500, 330)
+    layout = QVBoxLayout(host)
+    combo = QComboBox()
+    combo.addItems(["OpenRouter", "OpenAI", "Custom"])
+    layout.addWidget(combo)
+    layout.addStretch()
+    host.show()
+    try:
+        combo.showPopup()
+        view = combo.view()
+        popup = view.window()
+        clock = popup._appearance_clock
+        clock.pause()
+        for ms in (45, 110, clock.duration()):
+            clock.setCurrentTime(ms)
+            pic = popup.grab()
+            pixels = pic.toImage()
+            for point in (pixels.rect().topLeft(), pixels.rect().topRight(), pixels.rect().bottomLeft()):
+                assert pixels.pixelColor(point).alpha() == 0
+        rect = view.visualRect(view.currentIndex()).translated(view.viewport().mapTo(popup, QPoint()))
+        dpr = pic.devicePixelRatio()
+        def color(x, y):
+            return pixels.pixelColor(round(x * dpr), round(y * dpr)).name()
+        assert color(rect.x() + 1, rect.y() + 1) == theme.current().card
+        assert color(rect.x() + rect.width() // 2, rect.center().y()) == theme.current().hover
+        combo.hidePopup()
+        tail = host.findChild(MenuExit)
+        assert tail is not None and tail.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        combo.showPopup()
+        assert popup._appearance_clock is not None
+        QTest.keyClick(view, Qt.Key.Key_Down)
+        QTest.keyClick(view, Qt.Key.Key_Return)
+        assert combo.currentText() == "OpenAI" and not popup.isVisible()
+        monkeypatch.setattr(theme, "reduced_motion", lambda: True)
+        combo.showPopup()
+        assert popup.graphicsEffect() is None
+    finally:
+        combo.hidePopup()
+        host.close()
+        host.deleteLater()
+
+
+def test_inspector_reverses_from_current_layout(harness, bridge, qapp, monkeypatch):
+    from dictator.app import theme
+    from dictator.app.window import MainWindow
+
+    win = MainWindow(harness, bridge)
+    win.resize(880, 650)
+    win.show()
+    win.show_page("local-1")
+    panel = win.monitor_panel
+    panel.tabs.setCurrentIndex(1)
+    qapp.processEvents()
+    original = win.chat.width()
+    monkeypatch.setattr(theme, "reduced_motion", lambda: False)
+    win.chat.monitor_button.click()
+    panel.animation.setCurrentTime(120)
+    mid = panel.x()
+    assert 0 < panel.progress < 1 and win.chat.view._preview is not None
+    assert win.chat.mapTo(win.centralWidget(), win.chat.rect().topRight()).x() < mid
+    panel.dismiss()
+    assert panel.x() == mid
+    panel.animation.setCurrentTime(panel.animation.duration())
+    _wait(qapp, lambda: panel.isHidden() and win.chat.view._preview is None)
+    assert win.chat.width() == original and win.chat.view.scroll.isVisible()
+    win.hide()
+    win.deleteLater()
+    qapp.processEvents()
+
+
+def test_sidebar_routes_and_search_return_to_open_chat(harness, bridge, qapp):
+    from dictator.app.i18n import tr
+    from dictator.app.window import MainWindow
+
+    win = MainWindow(harness, bridge)
+    from PySide6.QtWidgets import QMenu
+
+    win.side.compose_btn.click()
+    menu = win.side.compose_btn.findChild(QMenu)
+    assert menu.isVisible()
+    assert [action.text() for action in menu.actions()] == [
+        tr("btn.new_chat"), tr("workspace.new_project"), tr("workspace.new_agent")]
+    menu.actions()[0].trigger()
+    menu.close()
+    current = win.chat.chat
+    win.side.tabs["telegram"].click()
+    assert win.settings.current_key() == "telegram" and win.side.tabs["telegram"].isChecked()
+    win.side.tabs["settings"].click()
+    assert win.settings.current_key() == "home" and win.side.tabs["settings"].isChecked()
+    win.side.shortcuts["activity"].click()
+    assert win.stack.currentWidget() is win.shells["activity"]
+    row = win.keys.index("activity")
+    assert win.nav.isRowHidden(row)
+    win.side.chats_button.click()
+    _wait(qapp, win.side.recents_body.isHidden)
+    win.side.search.setText(tr("page.activity"))
+    assert not win.side.recents_body.isHidden() and not win.nav.isRowHidden(row)
+    win.side.tabs["chat"].click()
+    assert win.chat.chat == current and win.nav.isRowHidden(row)
     win.deleteLater()
     qapp.processEvents()
 
@@ -758,6 +1423,7 @@ def test_bot_and_app_chats_are_listed_and_can_be_continued(harness, bridge, qapp
 
     monkeypatch.setattr(harness, "turns", Turns())
     monkeypatch.setattr(harness.status, "phase", "ready")
+    harness.config_store.set(provider="ollama", providerConfigured=True)
     page.input.setPlainText("Davom et")
     page.send()
     _wait(qapp, lambda: not page.busy)
@@ -993,3 +1659,117 @@ def test_update_texts_exist_in_every_language():
     assert len(keys) > 25
     for key in keys:
         assert all(STRINGS[key].get(lang) for lang in ("uz", "en", "ru")), key
+
+
+def test_monitor_drawer_shows_actual_checks_and_keeps_expansion(harness, bridge, qapp, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from dictator.app import theme
+    from dictator.app.monitor_panel import records
+    from dictator.app.window import MainWindow
+
+    monkeypatch.setattr(theme, "reduced_motion", lambda: True)
+    hub = harness.components["automation"]
+    harness.components.pop("telegram_accounts", None)
+    harness.set_status("ready")
+    harness.turns = object()
+    harness.telegram = SimpleNamespace(connected=True, call=AsyncMock(return_value={
+        "chat": {"username": "@test_bot"}, "messages": [{"id": 3, "text": "<b>Menu</b>", "buttons": [["Stock"]]}]}))
+    watch = hub.automations.watch("@test_bot", title="Stock monitor", report_to="local-1")
+    schedule = hub.automations.schedule("Later", "Check again", every_minutes=10, report_to="local-1")
+    hub.automations.pause(schedule.id, True)
+
+    async def check():
+        hub.automations.tick()
+        await hub.automations.wait_idle()
+
+    asyncio.run(check())
+    win = MainWindow(harness, bridge)
+    win.resize(1220, 720)
+    win.show()
+    win.show_page("local-1")
+    win.chat.monitor_button.click()
+    qapp.processEvents()
+    panel = win.monitor_panel
+    panel.tabs.setCurrentIndex(1)
+    card = panel.cards["automation", watch.id]
+    assert card.data.preview[3:] == ("<b>Menu</b>", (("Stock",),))
+    assert "&lt;b&gt;Menu&lt;/b&gt;" in card.details.text()
+    assert panel.cards["automation", schedule.id].data.state == "paused"
+    assert panel.x() + panel.width() == win.centralWidget().width()
+    card.toggle.click()
+    panel.refresh()
+    assert not card.toggle.isChecked()
+    panel.close_btn.click()
+    qapp.processEvents()
+    assert not panel.isVisible() and not panel.timer.isActive()
+    assert len(records(harness)) == 2 and harness.telegram.call.await_count == 1
+    win.hide()
+    win.deleteLater()
+
+
+def test_html_dashboard_reacts_to_agent_edits_and_live_results(harness, bridge, qapp):
+    from dictator.app.window import MainWindow
+
+    def until(check):
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
+            qapp.processEvents()
+            if check():
+                return
+            time.sleep(.02)
+        pytest.fail("Dashboard did not render the expected data")
+
+    hub = harness.components["automation"]
+    job = hub.automations.watch("@sample", title="Demo", report_to="local-1")
+    win = MainWindow(harness, bridge)
+    win.resize(920, 660)
+    win.show()
+    win.show_page("local-1")
+    source = """<script type="application/dictator-transform">
+    function transform(d) { return {rows:d.monitors.map(x=>({label:x.title+' / '+x.runs}))}; }
+    </script><template data-each="rows"><template data-if="label"><b data-text="label"></b></template></template>"""
+    hub.dashboard.save(0, source)
+    win._tick()
+    panel = win.monitor_panel
+    view = panel.dashboard
+    assert view.isVisible() and panel.opened
+    until(lambda: view.ready)
+
+    def rendered(text):
+        result = []
+        view.browser.page().runJavaScript("document.querySelector('b')?.textContent || ''", 1,
+                                          lambda *reply: result.append(reply[0]))
+        until(lambda: result)
+        return result[0] == text
+
+    until(lambda: rendered("Demo / 0"))
+    job.runs = 2
+    panel.refresh()
+    until(lambda: rendered("Demo / 2"))
+    full = view
+    full.back.click()
+    assert not full.isVisible()
+    # A sidebar edit opens only the right pane, even on a narrow display.
+    sidebar_html = '<template data-each="monitors"><b data-text="runs"></b></template>'
+    hub.dashboard.sidebar.save(0, sidebar_html)
+    win._tick()
+    view = panel.sidebar
+    until(lambda: view.ready and rendered("2"))
+    until(lambda: win.chat.mapToGlobal(win.chat.rect().topRight()).x() < panel.mapToGlobal(panel.rect().topLeft()).x())
+    assert panel.isAncestorOf(view) and not full.isVisible() and win.chat.isVisible()
+    job.runs = 3
+    panel.refresh()
+    until(lambda: rendered("3"))
+    panel.tabs.setCurrentIndex(1)
+    assert panel.scroll.isVisible() and not view.isVisible()
+    panel.tabs.setCurrentIndex(0)
+    assert view.isVisible() and not panel.scroll.isVisible()
+    panel.view_btn.click()
+    assert full.isVisible() and hub.dashboard.get()[1] == source
+    panel.close_btn.click()
+    until(lambda: win.side.isVisible())
+    win.hide()
+    win.deleteLater()

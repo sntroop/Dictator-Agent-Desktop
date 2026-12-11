@@ -97,14 +97,18 @@ class TelegramAccount:
         on_signed_out: Callable[[TelegramAccount], None] | None = None,
     ):
         self.harness = harness
+        self.session_secret = SESSION_SECRET
         self.client_factory = client_factory or default_client_factory
         self.permissions = permissions
         self.on_ready = on_ready
         self.on_signed_out = on_signed_out
         self.client: Any = None
+        self._client_api: tuple[int, str] | None = None
         self.resolver: ChatResolver | None = None
         self.state = "no_api"
         self.message = ""
+        self._message_key = ""
+        self._message_args: dict[str, Any] = {}
         self.error = ""
         self.key = ""  # Telegram user id once signed in
         self.display = ""
@@ -112,6 +116,7 @@ class TelegramAccount:
         self._phone = ""
         self._phone_code_hash = ""
         self._qr: Any = None
+        self._qr_url = ""
         self._qr_task: asyncio.Task[Any] | None = None
         self._retry_task: asyncio.Task[Any] | None = None
         self._lock = asyncio.Lock()
@@ -152,7 +157,7 @@ class TelegramAccount:
 
     def _session(self) -> str:
         try:
-            return self.secrets.get(SESSION_SECRET) or ""
+            return self.secrets.get(self.session_secret) or ""
         except Exception:
             return ""
 
@@ -162,7 +167,7 @@ class TelegramAccount:
         except Exception:
             return
         if value:
-            self.secrets.set(SESSION_SECRET, value)
+            self.secrets.set(self.session_secret, value)
 
     # --- status ---
     @property
@@ -175,6 +180,8 @@ class TelegramAccount:
 
     def status(self) -> dict[str, Any]:
         out: dict[str, Any] = {"state": self.state, "message": self.message, "api_configured": self.api() is not None}
+        if self._message_key:
+            out["message_key"], out["message_args"] = self._message_key, self._message_args
         if self.error:
             out["error"] = self.error
         if self._phone:
@@ -182,16 +189,18 @@ class TelegramAccount:
         if self.state == "ready":
             out["user"] = {"id": self.key, "name": self.display, "username": self.username or None}
         if self.state == "qr_waiting" and self._qr is not None:
-            out["qr_url"] = self._qr.url
+            out["qr_url"] = self._qr_url
         return out
 
     def _set(self, state: str, key: str = "", **args: Any) -> dict[str, Any]:
         self.state = state
+        self._message_key, self._message_args = key, args
         self.message = tr(key, self.lang, **args) if key else ""
         self.error = ""
         return self.status()
 
     def _fail(self, key: str, **args: Any) -> dict[str, Any]:
+        self._message_key, self._message_args = key, args
         self.message = tr(key, self.lang, **args)
         self.error = key
         return self.status()
@@ -204,11 +213,14 @@ class TelegramAccount:
 
     # --- connection ---
     async def _client(self) -> Any:
+        api = self.api()
+        if self.client is not None and self._client_api != api:
+            await self._drop_client()
         if self.client is None:
-            api = self.api()
             if api is None:
                 return None
             self.client = self.client_factory(self._session(), api[0], api[1])
+            self._client_api = api
             self.resolver = ChatResolver(self.client, self.permissions or _default_permissions)
         if not self.client.is_connected():
             await self.client.connect()
@@ -245,13 +257,16 @@ class TelegramAccount:
                 name = type(e).__name__
                 wait = max(next_delay, float(getattr(e, "seconds", 0) or 0))
                 self.error = name
-                self.message = tr("login.reconnecting", self.lang, error=name, seconds=int(wait))
+                self._message_key, self._message_args = "login.reconnecting", {"error": name, "seconds": int(wait)}
+                self.message = tr(self._message_key, self.lang, **self._message_args)
                 self._log(f"connect failed ({name}); the session is kept, trying again in {int(wait)} s")
                 return False
             if me is None:
                 await self._drop_client()
-                self.secrets.delete(SESSION_SECRET)
+                self.secrets.delete(self.session_secret)
                 self._set("signed_out", "login.session_ended")
+                if self.on_signed_out:
+                    self.on_signed_out(self)
                 self._log("Telegram ended the saved session; the user signs in again")
                 return True
             await self._became_ready(me)
@@ -299,8 +314,7 @@ class TelegramAccount:
 
     async def stop(self) -> None:
         self._stop_retrying()
-        if self._qr_task is not None:
-            self._qr_task.cancel()
+        await self._cancel_qr_wait()
         if self.client is not None:
             try:
                 await self.client.disconnect()
@@ -333,6 +347,7 @@ class TelegramAccount:
             phone = re.sub(r"[\s()-]", "", phone or "")
             if not re.fullmatch(r"\+?\d{7,15}", phone):
                 return self._fail("login.phone_invalid")
+            await self._cancel_qr_wait()
             try:
                 client = await self._client()
                 sent = await client.send_code_request(phone)
@@ -389,46 +404,94 @@ class TelegramAccount:
             return await self._became_ready()
 
     # --- QR login ---
-    async def begin_qr_login(self) -> dict[str, Any]:
+    async def begin_qr_login(self, ignored_ids: list[int] | None = None) -> dict[str, Any]:
         """Show `status()["qr_url"]` as a QR code; the result arrives by itself (poll `status()`)."""
         from telethon import errors
 
         self._stop_retrying()
         async with self._lock:
+            if self.state == "ready" or self._session():
+                return self.status()
             if self.api() is None:
                 return self._fail("login.no_api")
+            refreshing = self.state == "qr_waiting" and self._qr is not None
+            await self._cancel_qr_wait()
+            self._set("signed_out")
             try:
                 client = await self._client()
-                self._qr = await client.qr_login()
+                if refreshing:
+                    await self._qr.recreate()
+                else:
+                    self._qr = await client.qr_login(ignored_ids=ignored_ids) if ignored_ids else await client.qr_login()
+                if await self._publish_qr(self._qr):
+                    return self.status()
+            except errors.SessionPasswordNeededError:
+                return self._set("password_needed", "login.password_needed")
+            except errors.AuthTokenExpiredError:
+                return self._fail("login.qr_expired")
             except errors.FloodWaitError as e:
                 return self._fail("login.flood", seconds=e.seconds)
             except errors.RPCError as e:
                 return self._fail("login.failed", error=getattr(e, "message", type(e).__name__))
-            if self._qr_task is not None:
-                self._qr_task.cancel()
-            self._qr_task = asyncio.ensure_future(self._wait_qr())
+            self._qr_task = asyncio.create_task(self._wait_qr(self._qr))
             return self._set("qr_waiting", "login.qr_scan")
 
-    async def _wait_qr(self) -> None:
+    async def _cancel_qr_wait(self) -> None:
+        task, self._qr_task = self._qr_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._qr_url = ""
+
+    async def _publish_qr(self, qr: Any) -> bool:
+        """A scan racing renewal can return an authorization instead of another QR image."""
+        from telethon.tl import functions, types
+
+        response = getattr(qr, "_resp", None)
+        if isinstance(response, types.auth.LoginTokenMigrateTo):
+            # Same DC handshake Telethon performs inside QRLogin.wait after a scan.
+            await self.client._switch_dc(response.dc_id)
+            response = await self.client(functions.auth.ImportLoginTokenRequest(response.token))
+        if isinstance(response, types.auth.LoginTokenSuccess):
+            await self.client._on_login(response.authorization.user)
+            await self._became_ready()
+            return True
+        self._qr_url = qr.url
+        return False
+
+    async def _wait_qr(self, qr: Any) -> None:
         from telethon import errors
 
+        # Telethon uses the expiry returned by Telegram when no timeout is supplied.
+        # Stop renewing an unattended sign-in after ten minutes.
+        deadline = asyncio.get_running_loop().time() + 600
         try:
-            await self._qr.wait(timeout=120)
+            while True:
+                try:
+                    await qr.wait()
+                except (asyncio.TimeoutError, errors.AuthTokenExpiredError):
+                    self._qr_url = ""
+                    if asyncio.get_running_loop().time() >= deadline:
+                        self._set("signed_out")
+                        self._fail("login.qr_expired")
+                        return
+                    await qr.recreate()
+                    if await self._publish_qr(qr):
+                        return
+                    continue
+                await self._became_ready()
+                return
         except errors.SessionPasswordNeededError:
             self._set("password_needed", "login.password_needed")
-            return
-        except asyncio.TimeoutError:
-            if self.state == "qr_waiting":
-                self._set("signed_out")
-                self._fail("login.qr_expired")
-            return
-        except asyncio.CancelledError:
-            raise
+        except errors.FloodWaitError as e:
+            self._set("signed_out")
+            self._fail("login.flood", seconds=e.seconds)
         except Exception as e:
             self._set("signed_out")
-            self._fail("login.failed", error=type(e).__name__)
-            return
-        await self._became_ready()
+            self._fail("login.qr_expired" if isinstance(e, errors.AuthTokenExpiredError) else "login.failed",
+                       error=type(e).__name__)
+        finally:
+            self._qr_url = ""
 
     async def wait_qr(self) -> dict[str, Any]:
         if self._qr_task is not None:
@@ -439,20 +502,18 @@ class TelegramAccount:
         return self.status()
 
     async def recreate_qr(self) -> dict[str, Any]:
-        if self.state != "qr_waiting" or self._qr is None:
-            return await self.begin_qr_login()
-        await self._qr.recreate()
-        return self.status()
+        return await self.begin_qr_login()
 
     # --- logout ---
     async def cancel_login(self) -> dict[str, Any]:
-        if self._qr_task is not None:
-            self._qr_task.cancel()
-            self._qr_task = None
-        self._qr = None
-        self._phone = ""
-        self._phone_code_hash = ""
-        return self._set("signed_out" if self.api() else "no_api")
+        async with self._lock:
+            await self._cancel_qr_wait()
+            if self.state == "ready":
+                return self.status()
+            self._qr = None
+            self._phone = ""
+            self._phone_code_hash = ""
+            return self._set("signed_out" if self.api() else "no_api")
 
     async def logout(self) -> dict[str, Any]:
         """End this session at Telegram and forget it here. When Telegram can't be reached (or fails), nothing is
@@ -474,7 +535,7 @@ class TelegramAccount:
                             self._retry_task = asyncio.ensure_future(self._keep_trying())
                         return self._fail("login.logout_failed", error=type(e).__name__)
             await self._drop_client()
-        self.secrets.delete(SESSION_SECRET)
+        self.secrets.delete(self.session_secret)
         old = self.key
         self.key = self.display = self.username = ""
         self._set("signed_out", "login.signed_out")

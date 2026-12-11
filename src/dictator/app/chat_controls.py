@@ -1,24 +1,18 @@
-"""The settings of one chat, in its header: the model it runs on and its bypass permissions (core.chat_settings).
-
-ChatModelButton  a pill with the model's name; its menu lists the provider's models (the Model page's catalog),
-                 "Default — <model>" first, and "Another model…" for any id.
-ChatBypassButton ⚡: follow the global switch, on or off for this chat alone. Red while the chat runs without
-                 asking. Turning it on asks first, like the global switch.
-"""
+"""Chat model picker, reasoning effort and per-chat approval controls."""
 from __future__ import annotations
 
 from typing import Any
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox, QToolButton, QWidget
+from PySide6.QtWidgets import QMenu, QMessageBox, QToolButton, QWidget
 
 from ..core.harness import Harness
-from . import theme
+from ..proxy.providers import effort_table, resolve_effort
+from . import icons, theme
 from .bridge import Bridge
 from .i18n import tr
-
-MENU_MODELS = 30          # models shown in the menu; the rest are in "Another model…"
+from .model_picker import ModelPicker
 
 
 def short_model(model: str) -> str:
@@ -36,27 +30,33 @@ def _alive(widget: QWidget) -> bool:
 
 
 class _Pill(QToolButton):
-    def __init__(self) -> None:
+    def __init__(self, *, popup=True) -> None:
         super().__init__()
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.setMenu(QMenu(self))
-        self.menu().aboutToShow.connect(self._fill)
+        if popup:
+            self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            self.setMenu(QMenu(self))
+            self.menu().aboutToShow.connect(self._fill)
 
     def _fill(self) -> None:  # pragma: no cover - overridden
         raise NotImplementedError
 
     def _style(self, fg: str, bg: str, border: str, bold: bool = False) -> None:
-        self.setStyleSheet(f"QToolButton {{ color: {fg}; background: {bg}; border: 1px solid {border}; "
-                           f"border-radius: 12px; padding: 3px 10px; font-size: 9pt; "
-                           f"font-weight: {600 if bold else 500}; }}"
-                           f"QToolButton::menu-indicator {{ image: none; width: 0; }}")
+        sheet = (f"QToolButton {{ color: {fg}; background: {bg}; border: 0; "
+                 f"border-radius: 11px; padding: 3px 9px; font-size: 9pt; "
+                 f"font-weight: {600 if bold else 500}; }}"
+                 f"QToolButton:hover {{ background: {border}; }}"
+                 f"QToolButton::menu-indicator {{ image: none; width: 0; }}")
+        if self.styleSheet() != sheet:
+            self.setStyleSheet(sheet)
 
 
 class ChatModelButton(_Pill):
     def __init__(self, h: Harness, bridge: Bridge, chat: str):
-        super().__init__()
+        super().__init__(popup=False)
+        self.picker = None
+        self.clicked.connect(self.open_picker)
         self.h, self.bridge, self.chat = h, bridge, chat
         self._models: list[dict[str, Any]] = []
         self._loaded_for = ""
@@ -78,7 +78,7 @@ class ChatModelButton(_Pill):
         if own:
             self._style(c.accent, c.accent_soft, c.accent_soft, bold=True)
         else:
-            self._style(c.muted, "transparent", c.divider)
+            self._style(c.text, c.input_bg if not c.night else "#44505e", c.hover)
 
     # --- catalog ---
     def load(self, refresh: bool = False) -> None:
@@ -93,68 +93,62 @@ class ChatModelButton(_Pill):
             if not _alive(self):
                 return
             self._loading = False
+            if provider != self.h.config.provider:
+                if self.picker:
+                    self.load()
+                return
             if isinstance(result, BaseException):
                 self._error = str(result) or result.__class__.__name__
-                return
-            self._loaded_for = provider
-            self._error = str(result.get("error") or "") if not result.get("models") else ""
-            self._models = [m for m in result.get("models") or [] if isinstance(m, dict) and m.get("id")]
-            if self.menu().isVisible():
-                self._fill()
+            else:
+                self._loaded_for = provider
+                self._error = str(result.get("error") or "") if not result.get("models") else ""
+                self._models = [m for m in result.get("models") or [] if isinstance(m, dict) and m.get("id")]
+            self.fill_picker()
 
         self.bridge.run_async(fetch(provider, "", None, refresh), done)
 
-    def _fill(self) -> None:
-        self.refresh()
-        menu = self.menu()
-        menu.clear()
-        provider = self.h.config.provider
-        if self._loaded_for != provider and not self._loading:
+    def open_picker(self):
+        if self.picker:
+            return
+        picker = self.picker = ModelPicker(self, tr("chat.model.head"), self.pick)
+        reload = picker.search.addAction(icons.icon("refresh", theme.current().muted, 16),
+                                         picker.search.ActionPosition.TrailingPosition)
+        reload.setToolTip(tr("chat.model.refresh"))
+        reload.triggered.connect(lambda: self.load(refresh=True))
+        picker.button(tr("chat.model.other"), self.ask_other)
+        picker.finished.connect(self._closed)
+        if self._loaded_for != self.h.config.provider:
             self._models = []
+            self._error = ""
             self.load()
-        head = menu.addAction(tr("chat.model.head"))
-        head.setEnabled(False)
-        own = self.own_model()
-        group = QActionGroup(menu)
-        default = QAction(tr("chat.model.default", model=self.h.config.model or "—"), menu, checkable=True)
-        default.setChecked(not own)
-        default.triggered.connect(lambda: self.pick(""))
-        group.addAction(default)
-        menu.addAction(default)
-        menu.addSeparator()
-        ids = [m["id"] for m in self._models]
-        shown = ids[:MENU_MODELS]
-        if own and own not in shown:
-            shown = [own, *shown]
-        for mid in shown:
-            info = next((m for m in self._models if m["id"] == mid), {})
-            act = QAction(mid, menu, checkable=True)
-            act.setChecked(mid == own)
-            tip = " · ".join(x for x in (info.get("name"), info.get("description")) if x)
-            if tip:
-                act.setToolTip(tip)
-            act.triggered.connect(lambda _=False, m=mid: self.pick(m))
-            group.addAction(act)
-            menu.addAction(act)
-        if not shown:
-            note = menu.addAction(tr("chat.model.loading") if self._loading or not self._error
-                                  else tr("chat.model.failed", error=self._error[:120]))
-            note.setEnabled(False)
-        menu.addSeparator()
-        menu.addAction(tr("chat.model.other"), self.ask_other)
-        menu.addAction(tr("chat.model.refresh"), lambda: self.load(refresh=True))
-        foot = menu.addAction(tr("chat.model.note"))
-        foot.setEnabled(False)
-        menu.setToolTipsVisible(True)
+        self.fill_picker()
+        picker.present()
 
-    def ask_other(self) -> None:
-        ids = [m["id"] for m in self._models]
-        current = self.own_model() or self.h.config.model
-        items = ids if current in ids else [current, *ids]
-        text, ok = QInputDialog.getItem(self, tr("chat.model.tip"), tr("chat.model.other.label"), items,
-                                        items.index(current) if current in items else 0, True)
-        if ok and text.strip():
-            self.pick("" if text.strip() == self.h.config.model else text.strip())
+    def _closed(self):
+        self.picker.deleteLater()
+        self.picker = None
+
+    def fill_picker(self):
+        if self.picker is None:
+            return
+        own = self.own_model()
+        rows = [("", tr("chat.model.default", model=self.h.config.model or "—"), "")]
+        if own and not any(m["id"] == own for m in self._models):
+            rows.append((own, own, ""))
+        rows.extend((m["id"], m["id"], " · ".join(filter(None, (m.get("name"), m.get("description")))))
+                    for m in self._models)
+        note = tr("chat.model.loading") if self._loading else (tr("chat.model.failed", error=self._error[:120])
+                                                               if self._error else "")
+        self.picker.fill(rows, own, note)
+
+    def ask_other(self):
+        from .window import ask_text
+
+        draft = self.picker.search.text() or self.own_model() or self.h.config.model
+        self.picker.reject()
+        value = ask_text(self, tr("chat.model.tip"), tr("chat.model.other.label"), text=draft)
+        if value and value.strip():
+            self.pick("" if value.strip() == self.h.config.model else value.strip())
 
     def pick(self, model: str) -> None:
         try:
@@ -164,27 +158,79 @@ class ChatModelButton(_Pill):
         self.refresh()
 
 
-class ChatBypassButton(_Pill):
-    def __init__(self, h: Harness, chat: str):
+class EffortButton(_Pill):
+    """The proxy's shared reasoning preference, shown for supported models."""
+
+    def __init__(self, h: Harness, model_button: ChatModelButton):
         super().__init__()
+        self.h = h
+        self.model_button = model_button
+        self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.setIconSize(QSize(15, 15))
+        self.setToolTip(tr("chat.effort.scope"))
+        self.refresh()
+
+    def options(self):
+        cfg = self.h.config
+        model = self.model_button.own_model() or cfg.model
+        store = getattr(self.h.components.get("proxy"), "efforts", None)
+        return store.efforts(cfg.provider, model) if store else effort_table(cfg.provider, model)
+
+    def label(self, value):
+        key = "chat.effort." + (value or "auto")
+        label = tr(key)
+        return value if label == key else label
+
+    def refresh(self):
+        options = self.options()
+        self.setVisible(bool(options and options.levels))
+        if options and options.levels:
+            c = theme.current()
+            value = resolve_effort(self.h.config.effort, options)
+            self.setText(self.label(value))
+            self.setAccessibleName(tr("chat.effort.scope") + " · " + self.text())
+            self.setIcon(icons.icon("brain", c.text, 15))
+            self._style(c.text, c.input_bg if not c.night else "#44505e", c.hover)
+
+    def _fill(self):
+        menu = self.menu()
+        menu.clear()
+        menu.addAction(tr("chat.effort.scope")).setEnabled(False)
+        options = self.options()
+        if not options:
+            return
+        current = resolve_effort(self.h.config.effort, options)
+        group = QActionGroup(menu)
+        for level in ("", *options.levels):
+            action = menu.addAction(self.label(level))
+            group.addAction(action)
+            action.setCheckable(True)
+            action.setChecked(level == current)
+            action.triggered.connect(lambda _checked=False, value=level: self.pick(value))
+
+    def pick(self, value):
+        self.h.config_store.set(effort=value)
+        self.refresh()
+
+
+class ChatPermissionMenu(QMenu):
+    def __init__(self, h: Harness, chat: str, parent=None):
+        super().__init__(parent)
         self.h, self.chat = h, chat
+        self.aboutToShow.connect(self._fill)
         self.refresh()
 
     def refresh(self) -> None:
         on = self.h.bypass_permissions(self.chat)
-        own = self.h.chat_settings.bypass_choice(self.chat)
-        c = theme.current()
+        label = tr("workspace.permissions")
         if on:
-            self.setText("⚡ " + tr("bypass.badge"))
-            self._style("white", c.danger, c.danger, bold=True)
-            self.setToolTip(tr("chat.bypass.tip.on"))
-        else:
-            self.setText("⚡")
-            self._style(c.danger if own == "off" else c.muted, "transparent", c.divider)
-            self.setToolTip(tr("chat.bypass.lockdown") if self.h.config.lockdown else tr("chat.bypass.tip.off"))
+            label += " · " + tr("bypass.badge")
+        self.setTitle(label)
+        c = theme.current()
+        self.setIcon(icons.icon("key", c.danger if on else c.muted, 18))
 
     def _fill(self) -> None:
-        menu = self.menu()
+        menu = self
         menu.clear()
         head = menu.addAction(tr("chat.bypass.head"))
         head.setEnabled(False)

@@ -60,6 +60,9 @@ BACKGROUND_FROM = 40 * 1024 * 1024      # bigger files upload in the background
 SLOWEST_UPLOAD = 64 * 1024               # bytes/s the background upload's time limit allows for
 
 INSTRUCTIONS = (
+    "Each signed-in account receives incoming events concurrently. List accounts with switch_account without arguments. "
+    "For lookups on several accounts pass account_id on each call. For watches use an account-qualified chat "
+    "such as 12345:-10098765. To connect another account the owner scans a QR in Telegram settings > Add account. "
     "Tools that act on the user's own Telegram account (through Dictator on their Windows PC) under a "
     "permission policy the user controls: reading and searching usually run at once, anything that "
     "writes asks the user first unless they allowed it. Secret chats and Telegram's service "
@@ -295,7 +298,8 @@ def primary_target(params: dict[str, Any]) -> tuple[str, Any] | None:
 
 
 def approval_key(
-    action: str, params: dict[str, Any], resolved: dict[str, Any] | None, files: Sequence[LocalFile] = ()
+    action: str, params: dict[str, Any], resolved: dict[str, Any] | None, files: Sequence[LocalFile] = (),
+    account: str | None = None,
 ) -> str:
     """telegram|<action>|<what it acts on>: the resolved peer id when there is one (a name that later means another
     chat isn't covered), every other target as given, and each PC file the agent wasn't shown."""
@@ -304,7 +308,8 @@ def approval_key(
         head = f"peer:{resolved['id']}"
     else:
         head = str(primary[1]).strip().lower() if primary else ""
-    key = f"telegram|{action}|{head}"
+    scope = f"account={account}|" if account else ""
+    key = f"telegram|{scope}{action}|{head}"
     for name in KEY_TARGETS:
         value = params.get(name)
         if (primary is None or name != primary[0]) and value not in (None, "", [], {}):
@@ -361,7 +366,33 @@ class Gate:
         params = {k: v for k, v in (params or {}).items() if not str(k).startswith("_")}
         source = (ctx.source if ctx else "host") or "chat"
         chat_key = ctx.chat if ctx else None
-        account = account or chat_key
+        explicit = params.pop("account_id", None)
+        qualified = re.fullmatch(r"(\d+):(.+)", str(params.get("chat") or ""))
+        origin = re.search(r":tg:(\d+):-?\d+$", (ctx.session_key or "")) if ctx else None
+        watch_account = None
+        if ctx and ctx.acting and ctx.source == "watch" and ctx.session_key:
+            finder = getattr(self.harness.components.get("automation"), "acting_scope", None)
+            scope = finder(ctx.session_key) if finder else None
+            match = re.match(r"^(\d+):", str(scope.chat)) if scope else None
+            if match:
+                watch_account = match[1]
+        selected = {str(x) for x in (explicit, qualified[1] if qualified else None,
+                                      origin[1] if origin else None, watch_account) if x is not None}
+        if action == "batch" and not selected and account is None:
+            return await self._batch(params, ctx, None)
+        if len(selected) > 1:
+            raise TelegramActionError("Conflicting Telegram accounts for this action.")
+        if selected:
+            chosen = selected.pop()
+            if chosen not in self.executor.accounts or (account and account != chosen):
+                raise TelegramActionError("The requested Telegram account is unavailable or does not match the caller.")
+            account = chosen
+        if qualified:
+            params["chat"] = qualified[2]
+        if account is None:
+            # Only Telegram conversation keys have a numeric account prefix. Other sources use the default.
+            prefix = re.match(r"^(\d+)-", chat_key or "")
+            account = prefix[1] if prefix else getattr(self.executor, "default_account", None)
         if action == "batch":
             return await self._batch(params, ctx, account)
         tool = CATALOG.get(action)
@@ -407,7 +438,7 @@ class Gate:
                 decision = Decision("ask", "a file on the PC the agent wasn't shown", decision.rule)
 
         dedup = sent_file_key(params, local) if action == "send_file" else None
-        caller = chat_key or "host"
+        caller = f"{account}|{chat_key or 'host'}" if account else (chat_key or "host")
         if dedup is not None:
             earlier = self.sent_files.earlier(caller, *dedup)
             if earlier is not None:
@@ -423,7 +454,7 @@ class Gate:
                 self.activity.add(action, outcome="blocked" if _is_hard_rule(str(e)) else "failed", error=str(e),
                                   **log)
                 raise
-            await self._approve(action, params, ctx, decision.reason, info, files, resolved)
+            await self._approve(action, params, ctx, decision.reason, info, files, resolved, account)
 
         if action == "send_file" and local is not None and local.size > BACKGROUND_FROM:
             return self._upload_later(action, params, ctx, account, log, dedup, caller, local)
@@ -608,6 +639,13 @@ class Gate:
         return True
 
     async def _same_chat(self, watched: Any, target: Any, account: str | None) -> bool:
+        qualified = re.fullmatch(r"(\d+):(.+)", str(watched))
+        if qualified:
+            if account != qualified[1]:
+                return False
+            watched = qualified[2]
+        elif len(getattr(self.executor, "accounts", {})) > 1:
+            return False  # a legacy acting watch has no account-scoped grant
         if same_chat_ref(watched, target):
             return True
         try:
@@ -650,33 +688,55 @@ class Gate:
         info: CallInfo,
         files: Sequence[LocalFile] = (),
         resolved: dict[str, Any] | None = None,
+        account: str | None = None,
     ) -> None:
         tool = CATALOG.tools[action]
         lang = self.lang
         title = tr("confirm.title", lang, action=tool.title(lang))
         lines: list[str] = []
+        facts = []
+        if account is not None:
+            acct = getattr(self.executor, "accounts", {}).get(account)
+            account_label = f"{getattr(acct, 'display', '')} ({account})".strip()
+            lines.append(f"Telegram · {account_label}")
+            facts.append(("sheet.account", account_label))
         if resolved is not None:
             lines.append(tr("confirm.resolved", lang, title=resolved.get("title") or "?",
                             kind=resolved.get("type") or "chat", id=resolved.get("id")))
+            chat_label = f"{resolved.get('title') or '?'} · {resolved.get('type') or 'chat'} · {resolved.get('id')}"
+            facts.append(("sheet.chat", chat_label))
+        if params.get("bot"):
+            facts.append(("sheet.bot", show_value("bot", params["bot"])))
+        details_start = len(lines)
         pc = [f for f in files if f.pc]
         top = params.get("path")
         nested_pc = [f for f in pc if str(f.path) != top]
         if nested_pc:  # first, in full: a long parameter below is cut at 1500 characters
             lines.append(tr("confirm.pc_files", lang, count=len(pc)))
             lines += [f"  {f.path} ({size_text(f.size)})" for f in pc]
-        lines += [f"{key}: {show_value(key, value)}" for key, value in params.items() if value not in (None, "")]
+        details = lines[details_start:]
+        for key, value in params.items():
+            if value not in (None, ""):
+                detail = f"{key}: {show_value(key, value)}"
+                lines.append(detail)
+                if key != "bot":
+                    details.append(detail)
         if pc and not nested_pc:
             lines.append(tr("confirm.pc_file", lang, size=size_text(pc[0].size)))
+            details.append(lines[-1])
+        notices_start = len(lines)
         said = (ctx.said if ctx else "").strip()
         if said:
             lines.append("")
             lines.append(tr("confirm.you_asked", lang, said=said[:500]))
         if ctx and ctx.tainted:
             lines.append(tr("confirm.tainted", lang))
+        notices = [line for line in lines[notices_start:] if line]
         if ctx and ctx.source not in ("chat", "host", ""):
             lines.append(tr("confirm.automated", lang, source=ctx.source))
         if info.bulk > 5:
             lines.append(tr("confirm.bulk", lang, count=info.bulk if info.bulk < 10_000 else "∞"))
+            notices.append(lines[-1])
         primary = primary_target(params)
         target = str(primary[1]) if primary else ""
         destructive = action in FULL_ACCESS_ASKS or info.bulk > 5 or (ctx is not None and ctx.tainted)
@@ -684,7 +744,9 @@ class Gate:
             kind=action,
             title=title,
             text="\n".join(lines),
-            key=approval_key(action, params, resolved, files),
+            action_label=tool.title(lang), facts=tuple(facts), source=(ctx.source if ctx else "") or "unknown",
+            details=tuple(details), notices=tuple(notices),
+            key=approval_key(action, params, resolved, files, account),
             allow_always=not destructive,
             remote_ok=action in REMOTE_ACTIONS,
             lifetime=APPROVAL_LIFETIME,
@@ -738,7 +800,11 @@ class TelegramToolService:
                 continue
             if lockdown and decide(permissions, CallInfo(action=name, lockdown=True)).verdict == "deny":
                 continue
-            out.append(tool.mcp())
+            spec = tool.mcp()
+            schema = spec["inputSchema"]
+            schema["properties"] = {**schema["properties"], "account_id": {
+                "type": "string", "description": "Signed-in Telegram user ID to use for this call."}}
+            out.append(spec)
         out.append(ATTACHMENT_TOOL)
         return out
 
@@ -747,6 +813,13 @@ class TelegramToolService:
             if action == "open_attachment":
                 return ToolResult(ok=True, result=self.open_attachment(str((args or {}).get("id", ""))))
             result = await self.gate.run(action, args or {}, ctx=ctx)
+            hub = getattr(self.harness, "components", {}).get("automation")
+            feed = getattr(getattr(hub, "runner", None), "monitor_feed", None)
+            if feed is not None and ctx:
+                with feed.lock:
+                    run = feed.sessions.get(ctx.session_key)
+                    if run:
+                        feed.telegram(run[1], action, (args or {}).get("chat", ""), result)
             return ToolResult(ok=True, result=result)
         except TelegramActionError as e:
             return ToolResult(ok=False, error=str(e))

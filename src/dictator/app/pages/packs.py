@@ -6,7 +6,6 @@ from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import (
 from ...core.harness import Harness
 from ..bridge import Bridge
 from ..i18n import tr
+from ..motion import Switch
 from ..window import page_title
 from .common import alive, confirm, error_text, hint, note_label, run, scrolled, show_note, unavailable
 
@@ -83,7 +83,7 @@ class PacksPage(QWidget):
         self.group_pick = QComboBox()
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr("skills.search"))
-        self.only_on = QCheckBox(tr("skills.only_on"))
+        self.only_on = Switch(tr("skills.only_on"))
         for w in (self.pack_pick, self.kind_pick, self.group_pick):
             filters.addWidget(w)
         filters.addWidget(self.search, 1)

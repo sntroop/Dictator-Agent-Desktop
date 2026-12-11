@@ -132,6 +132,8 @@ def cmd(argv: list[str]) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if sys.platform == "win32" and not sys.stdout.isatty() and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     from ..core.tls import use_system_certs
 
     use_system_certs()

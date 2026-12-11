@@ -51,6 +51,16 @@ def test_openai_completion_tokens_and_effort():
     assert obj["reasoning_effort"] == "high"  # xhigh -> nearest supported
 
 
+def test_custom_terra_effort_reaches_responses():
+    from dictator.proxy.responses import request_from_chat
+
+    model = "gpt-6.1-terra"
+    for level in ("", "low", "medium", "high"):
+        p = policy.LLMPolicy(model, [], 16384, effort=level, provider="custom")
+        _, obj = decide(p, {"model": model}, efforts=lambda m: providers.effort_table("custom", m))
+        assert request_from_chat(obj).get("reasoning", {}).get("effort") == (level or None)
+
+
 def test_openrouter_disabled_reasoning_and_anthropic_budget():
     p = make()
     _, obj = decide(p, {"model": "main/model", "reasoning_effort": "none"})

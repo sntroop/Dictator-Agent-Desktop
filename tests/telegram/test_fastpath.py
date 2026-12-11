@@ -51,6 +51,8 @@ def test_intents(text, expected):
         "summarize the last messages in Family and reply",
         "search messages for why did the build fail",
         "what is the weather",
+        "дарова скок акков у тебя щас видно моих?",
+        "How many of my Telegram accounts are connected?",
         "Oilam guruhidagi so'nggi xabarlarni qisqacha yoz va yubor",
         "line one\nline two",
         "last 500 messages in Family",

@@ -276,6 +276,18 @@ async def test_group_answers_and_summary(hub, harness):
 
 # ---------------------------------------------------------------- hooks and chat ties
 
+async def test_same_message_id_in_two_accounts_reaches_both_batches(hub, harness):
+    hook = hub.hooks.create("message_received", instructions="Report", report_to="local-1")
+    targeted = hub.hooks.create("message_received", instructions="Report", chats=["22:555"], report_to="local-1")
+    legacy = hub.hooks.create("message_received", instructions="Report", chats=["555"], report_to="local-1")
+    for account in ("11", "22"):
+        assert hub.hooks.emit("message_received", account=account, primary=account == "11", chat="555",
+                              private=True, messages=[{"id": 7, "text": account}]) == 2
+    assert set(hub.hooks._batches) == {(hook.id, "11:555"), (hook.id, "22:555"),
+                                       (legacy.id, "11:555"), (targeted.id, "22:555")}
+    await hub.hooks.stop()
+
+
 async def test_hook_batches_screens_and_reports(hub, harness, monkeypatch):
     monkeypatch.setattr(hooks_mod, "COALESCE", 0.05)
     hook = hub.hooks.create("message_received", instructions="Tell me when my landlord writes", chats=["555"],
@@ -395,3 +407,39 @@ async def test_mission_follow_up_wakes_the_agent(hub, harness):
     with pytest.raises(AutomationError):
         hub.missions.contact(m.id, "X", status="weird")
     assert hub.chat_for_session(f"mission-{m.id}-123") == "local-1"
+
+
+async def test_schedule_monitor_tracks_only_its_own_telegram_session(hub, harness):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from dictator.api.turns import Turns
+    from dictator.contracts import AgentEvent, ToolContext
+    from dictator.telegram.service import TelegramToolService
+
+    harness.components["automation"] = hub
+    job = hub.automations.schedule("Stock", "check stock", in_minutes=0, every_minutes=5, report_to="local-1")
+    feed = hub.runner.monitor_feed
+    key = "automation", job.id
+    gate = SimpleNamespace(run=AsyncMock(return_value={
+        "messages": [{"text": "Catalog", "buttons": [["Stock"]]}], "chat": {"username": "@sample_bot"}}))
+    service = TelegramToolService(harness, gate)
+
+    class Link:
+        async def stream(self, *, session_key, **kwargs):
+            assert feed.snapshot(key)[0] == 1
+            yield AgentEvent("tool", {"tool": "telegram", "status": "running"})
+            await service.call("read_messages", {"chat": "@unrelated"}, ToolContext(session_key="local-1"))
+            assert not feed.snapshot(key)[2]
+            await service.call("read_messages", {"chat": "@sample_bot"}, ToolContext(session_key=session_key))
+            yield AgentEvent("tool", {"tool": "telegram", "status": "completed"})
+            yield AgentEvent("delta", text="NO_REPLY")
+
+    harness.turns = Turns(harness, Link())
+    hub.automations.tick()
+    await hub.automations.wait_idle()
+    active, events, preview = feed.snapshot(key)
+    assert active == 0 and not feed.sessions
+    assert ("tool", "telegram", "completed") in [e[1:] for e in events]
+    assert preview[1:] == ("@sample_bot", "@sample_bot", "Catalog", (("Stock",),))
+    assert not any("@unrelated" in e for e in events)

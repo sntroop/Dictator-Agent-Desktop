@@ -10,3 +10,9 @@ build/
 .build/
 docker/agent/certs/*.crt
 .claude/
+
+# Local profiles, development credentials and Telegram sessions
+.env
+.env.local
+*.session
+*.session-journal

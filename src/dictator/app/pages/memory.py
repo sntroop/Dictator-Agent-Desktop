@@ -40,7 +40,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSplitter,
-    QTabWidget,
     QTextBrowser,
     QToolButton,
     QVBoxLayout,
@@ -52,6 +51,7 @@ from .. import icons, theme
 from ..bridge import Bridge
 from ..graph_view import GraphView, node_color
 from ..i18n import tr
+from ..motion import SlidingTabs, Switch
 from ..window import page_title
 from .common import (
     FlowLayout,
@@ -608,7 +608,7 @@ class GraphPane(QWidget):
         bar.addWidget(self.search)
         self.checks: dict[str, QCheckBox] = {}
         for key, on in (("tags", True), ("related", True), ("deep", True), ("orphans", True)):
-            box = QCheckBox(tr("mem.graph." + key))
+            box = Switch(tr("mem.graph." + key))
             box.setChecked(on)
             box.toggled.connect(self.apply)
             self.checks[key] = box
@@ -830,11 +830,11 @@ class ProcessTab(QWidget):
         self.stats.setObjectName("Muted")
         self.stats.setWordWrap(True)
         bl.addWidget(self.stats)
-        self.deep_local = QCheckBox(tr("mem.deep.local"))
+        self.deep_local = Switch(tr("mem.deep.local"))
         self.deep_local.setChecked(bool(getattr(self.h.config, "deepMemoryLocal", True)))
         self.deep_local.toggled.connect(self.toggle_local)
         bl.addWidget(wrapping_check(self.deep_local))
-        self.deep_paused = QCheckBox(tr("mem.deep.paused"))
+        self.deep_paused = Switch(tr("mem.deep.paused"))
         self.deep_paused.toggled.connect(self.toggle_deep)
         bl.addWidget(wrapping_check(self.deep_paused))
         self.deep = QLabel()
@@ -1062,7 +1062,7 @@ class MemoryPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(page_title(tr("page.memory")))
         lay.addWidget(hint(tr("mem.hint")))
-        self.tabs = QTabWidget()
+        self.tabs = SlidingTabs()
         self.tabs.setDocumentMode(True)
         self.notes = NotesTab(self)
         self.graph = GraphPane(self)

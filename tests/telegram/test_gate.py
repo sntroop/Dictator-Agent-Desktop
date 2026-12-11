@@ -39,6 +39,55 @@ async def test_read_runs_without_asking(setup):
     assert activity.read()["entries"][0]["action"] == "read_messages"
 
 
+async def test_agent_can_count_live_connections_without_reading_identities_or_switching(setup):
+    harness, gate, _client, _desk, store, _activity = setup
+    service = TelegramToolService(harness, gate)
+    name, args = "switch_account", {"count_only": True}
+    second, _ = make_executor(harness=harness)
+    gate.executor.add_account("2000", second.accounts["1000"])
+
+    async def check(remaining):
+        result = await service.call(name, args, ctx())
+        assert result.ok and result.result == {"connected_count": remaining}
+        assert gate.executor.default_account == "1000"
+
+    await check(2)
+    gate.executor.accounts["1000"].connected = False
+    await check(1)
+    gate.executor.accounts.clear()
+    await check(0)
+    assert not (await service.call(name, {**args, "account": "1000"}, ctx())).ok
+    rules = store.load()
+    rules.actions[name] = "deny"
+    store.save(rules)
+    assert not (await service.call(name, args, ctx())).ok
+
+
+async def test_concurrent_accounts_are_addressed_independently(setup):
+    import asyncio
+
+    harness, gate, _client, _desk, _store, _activity = setup
+    second, _ = make_executor(harness=harness)
+    account = second.accounts["1000"]
+    account.key, account.display = "2000", "Second"
+    gate.executor.add_account("2000", account)
+    from unittest.mock import AsyncMock
+
+    call = gate.executor.execute = AsyncMock(return_value={})
+    await asyncio.gather(
+        gate.run("read_messages", {"chat": "1000:42"}),
+        gate.run("read_messages", {"account_id": "2000", "chat": "42"}),
+    )
+    assert {c.kwargs["account"] for c in call.await_args_list} == {"1000", "2000"}
+    assert all(c.args[1]["chat"] == "42" for c in call.await_args_list)
+    with pytest.raises(TelegramActionError):
+        await gate.run("read_messages", {"chat": "9999:42"})
+    with pytest.raises(TelegramActionError):
+        await gate.run("read_messages", {"account_id": "1000", "chat": "2000:42"})
+    assert call.await_count == 2
+    assert gate.executor.default_account == "1000"
+
+
 async def test_send_asks_with_exact_values_and_user_words(setup):
     harness, gate, client, desk, store, activity = setup
     result = await gate.run(
@@ -51,6 +100,10 @@ async def test_send_asks_with_exact_values_and_user_words(setup):
     assert request.kind == "send_message" and request.remote_ok is True
     assert "text: Ertaga 10 da" in request.text and "chat: @ali" in request.text
     assert "Aliga ertaga 10 da deb yoz" in request.text
+    assert request.source == "chat" and request.action_label
+    assert request.details == ("chat: @ali", "text: Ertaga 10 da")
+    assert "1000" in dict(request.facts)["sheet.account"]
+    assert any("Aliga ertaga 10 da deb yoz" in n for n in request.notices)
     assert request.allow_always is False  # tainted session: no "always"
     entry = activity.read()["entries"][0]
     assert entry["outcome"] == "done" and entry["chat"] == "@ali"
@@ -400,7 +453,7 @@ async def test_approval_names_the_resolved_chat_and_always_covers_that_chat_only
     desk.always = True
     await gate.run("send_message", {"chat": "@ali", "text": "salom"}, ctx=ctx())
     request = desk.seen[0]
-    assert request.key == f"telegram|send_message|peer:{ALI.id}"
+    assert request.key == f"telegram|account=1000|send_message|peer:{ALI.id}"
     assert "Ali Valiyev" in request.text and f"id {ALI.id}" in request.text
     await gate.run("send_message", {"chat": "Ali Valiyev", "text": "yana"}, ctx=ctx())   # the same chat by title
     assert len(desk.seen) == 1 and len(client.sent) == 2                                 # remembered "Always"
@@ -441,5 +494,5 @@ async def test_open_in_app_asks_with_the_rebuilt_link_and_refuses_a_bad_one_unas
     await gate.run("open_in_app", {"link": "t.me/kunuz/5"}, ctx=ctx())
     request = desk.seen[0]
     assert "link: https://t.me/kunuz/5" in request.text
-    assert request.key == "telegram|open_in_app||link=https://t.me/kunuz/5"
+    assert request.key == "telegram|account=1000|open_in_app||link=https://t.me/kunuz/5"
     assert opened == ["https://t.me/kunuz/5"]

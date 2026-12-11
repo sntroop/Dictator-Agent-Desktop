@@ -1,10 +1,73 @@
 """UI strings: Uzbek (default), English, Russian. tr("key", **fmt); unknown keys fall back to English, then key."""
 from __future__ import annotations
 
-import locale
+from ..core.language import resolve_language
+from ..core.language import system_language as system_language
 
 STRINGS: dict[str, dict[str, str]] = {
-    "app.name": {"uz": "Dictator", "en": "Dictator", "ru": "Dictator"},
+    "monitor.panel": {"ru": "Панель", "en": "Panel", "uz": "Panel"},
+    "monitor.log": {"ru": "Журнал", "en": "Log", "uz": "Jurnal"},
+    "dashboard.view": {"ru": "Витрина", "en": "Dashboard", "uz": "Panel"},
+    "dashboard.chat": {"ru": "В чат", "en": "Back to chat", "uz": "Chatga qaytish"},
+    "dashboard.code": {"ru": "Изменить HTML", "en": "Edit HTML", "uz": "HTML’ni tahrirlash"},
+    "dashboard.save": {"ru": "Сохранить", "en": "Save", "uz": "Saqlash"},
+    "dashboard.cancel": {"ru": "Отмена", "en": "Cancel", "uz": "Bekor qilish"},
+    "dashboard.transform_error": {"ru": "Ошибка обработки данных", "en": "Data transform error", "uz": "Ma’lumot xatosi"},
+    "dashboard.timeout": {"ru": "Истекло время вычисления", "en": "Calculation timed out", "uz": "Hisoblash vaqti tugadi"},
+    "dashboard.title": {"ru": "Обзор наблюдений", "en": "Monitor overview", "uz": "Kuzatuvlar sharhi"},
+    "dashboard.search": {"ru": "Поиск по карточкам", "en": "Filter cards", "uz": "Kartalarni qidirish"},
+    "dashboard.runs": {"ru": "Проверок", "en": "Checks", "uz": "Tekshiruvlar"},
+    "dashboard.large": {"ru": "Слишком много элементов в шаблоне", "en": "Too many template elements", "uz": "Shablonda elementlar juda ko‘p"},
+    "dashboard.unavailable": {"ru": "Для витрины требуется Qt WebEngine.", "en": "The dashboard requires Qt WebEngine.", "uz": "Panel uchun Qt WebEngine kerak."},
+    "monitor.title": {"ru": "Наблюдения", "en": "Monitors", "uz": "Kuzatuvlar"},
+    "monitor.empty": {"ru": "Пока нет настроенных наблюдений.", "en": "No monitors configured yet.", "uz": "Hozircha kuzatuvlar yo‘q."},
+    "monitor.watch": {"ru": "Telegram", "en": "Telegram", "uz": "Telegram"},
+    "monitor.schedule": {"ru": "По расписанию", "en": "Scheduled", "uz": "Jadval bo‘yicha"},
+    "monitor.hook": {"ru": "По событию", "en": "On event", "uz": "Hodisa bo‘yicha"},
+    "monitor.loop": {"ru": "Цикл в чате", "en": "Chat loop", "uz": "Chat sikli"},
+    "monitor.running": {"ru": "Проверяет сейчас", "en": "Checking now", "uz": "Tekshiryapti"},
+    "monitor.paused": {"ru": "На паузе", "en": "Paused", "uz": "Pauzada"},
+    "monitor.offline": {"ru": "Агент недоступен", "en": "Agent offline", "uz": "Agent oflayn"},
+    "monitor.tg_offline": {"ru": "Telegram отключён", "en": "Telegram offline", "uz": "Telegram oflayn"},
+    "monitor.waiting": {"ru": "Ждёт запуска", "en": "Waiting for next run", "uz": "Navbatdagi tekshiruv kutilmoqda"},
+    "monitor.listening": {"ru": "Ждёт события", "en": "Waiting for an event", "uz": "Hodisa kutilmoqda"},
+    "monitor.error": {"ru": "Ошибка последней проверки", "en": "Last check failed", "uz": "Oxirgi tekshiruvda xato"},
+    "monitor.next": {"ru": "Следующая проверка", "en": "Next check", "uz": "Keyingi tekshiruv"},
+    "monitor.last": {"ru": "Последний запуск", "en": "Last run", "uz": "Oxirgi ishga tushish"},
+    "monitor.never": {"ru": "Ещё не запускалось", "en": "Has not run yet", "uz": "Hali ishga tushirilmagan"},
+    "monitor.result": {"ru": "Результат", "en": "Result", "uz": "Natija"},
+    "monitor.history": {"ru": "Ход проверки", "en": "Activity", "uz": "Jarayon"},
+    "monitor.preview": {"ru": "Последний просмотр Telegram", "en": "Last Telegram view", "uz": "Oxirgi Telegram ko‘rinishi"},
+    "monitor.no_incoming": {"ru": "В выборке нет входящих сообщений с текстом.", "en": "No incoming text in this selection.", "uz": "Tanlovda kiruvchi matn yo‘q."},
+    "monitor.start": {"ru": "Начало проверки", "en": "Check started", "uz": "Tekshiruv boshlandi"},
+    "monitor.end": {"ru": "Проверка завершилась", "en": "Check ended", "uz": "Tekshiruv tugadi"},
+    "monitor.read_messages": {"ru": "Прочитана история", "en": "Read chat history", "uz": "Chat tarixi o‘qildi"},
+    "monitor.get_messages": {"ru": "Получены сообщения", "en": "Fetched messages", "uz": "Xabarlar olindi"},
+    "monitor.inspect_button": {"ru": "Просмотрена кнопка", "en": "Inspected button", "uz": "Tugma ko‘rildi"},
+    "monitor.press_button": {"ru": "Нажата кнопка", "en": "Pressed a button", "uz": "Tugma bosildi"},
+    "monitor.started": {"ru": "Запущен", "en": "Started", "uz": "Boshlandi"},
+    "monitor.completed": {"ru": "Выполнен", "en": "Completed", "uz": "Bajarildi"},
+    "monitor.failed": {"ru": "Ошибка", "en": "Failed", "uz": "Xato"},
+    "monitor.baseline": {"ru": "Первая проверка выполнена", "en": "Initial check complete", "uz": "Birinchi tekshiruv bajarildi"},
+    "monitor.no_new": {"ru": "Новых сообщений нет", "en": "No new messages", "uz": "Yangi xabarlar yo‘q"},
+    "monitor.silent": {"ru": "Без уведомления", "en": "No notification", "uz": "Bildirishnomasiz"},
+    "monitor.close": {"ru": "Закрыть наблюдения", "en": "Close monitors", "uz": "Kuzatuvlarni yopish"},
+    "app.name": {"uz": "Dictator Local", "en": "Dictator Local", "ru": "Dictator Local"},
+    "update.local_build": {"uz": "Mahalliy yig‘ilma. Dastur shu loyihadan yangilanadi.",
+                           "en": "Local build. Update from this checkout.",
+                           "ru": "Локальная сборка. Обновляется из вашей копии исходников."},
+    "chat.model_missing": {"uz": "Chat uchun modelni ulang.", "en": "Connect a model to send this message.",
+                           "ru": "Чтобы отправить сообщение, подключи модель."},
+    "chat.connect_model": {"uz": "Modelni ulash", "en": "Connect model", "ru": "Подключить модель"},
+    "chat.agent_stopped": {"uz": "Hermes to‘xtatilgan.", "en": "Hermes is stopped.", "ru": "Hermes остановлен."},
+    "chat.agent_missing": {"uz": "Agent xizmati yuklanmadi. Jurnalni tekshiring.",
+                           "en": "The agent service did not load. Check the activity log.",
+                           "ru": "Служба агента не загрузилась. Подробности в журнале."},
+    "chat.preparing": {"uz": "Hermes birinchi ishga tushirish uchun tayyorlanmoqda.",
+                       "en": "Preparing Hermes for its first launch.", "ru": "Идёт подготовка Hermes к первому запуску."},
+    "chat.starting": {"uz": "Hermes ishga tushmoqda.", "en": "Hermes is starting.", "ru": "Hermes запускается."},
+    "chat.stopping": {"uz": "Hermes to‘xtatilmoqda.", "en": "Hermes is stopping.", "ru": "Hermes останавливается."},
+    "chat.start_failed": {"uz": "Hermes ishga tushmadi.", "en": "Hermes failed to start.", "ru": "Не удалось запустить Hermes."},
     "tray.open": {"uz": "Dictator'ni ochish", "en": "Open Dictator", "ru": "Открыть Dictator"},
     "tray.chat": {"uz": "Chat", "en": "Chat", "ru": "Чат"},
     "tray.start": {"uz": "Agentni ishga tushirish", "en": "Start the agent", "ru": "Запустить агента"},
@@ -177,16 +240,21 @@ STRINGS.update({
     "tg.login.phone": {"uz": "Telefon:", "en": "Phone:", "ru": "Телефон:"},
     "tg.login.send_code": {"uz": "Kod yuborish", "en": "Send code", "ru": "Отправить код"},
     "tg.login.qr": {"uz": "QR kod bilan kirish", "en": "Sign in with a QR code", "ru": "Войти по QR-коду"},
+    "tg.accounts": {"uz": "Ulangan akkauntlar", "en": "Connected accounts", "ru": "Подключённые аккаунты"},
+    "tg.change_api": {"uz": "API sozlamalarini o‘zgartirish", "en": "Change API credentials", "ru": "Изменить API ID и hash"},
+    "tg.add_account": {"uz": "Akkaunt qo‘shish", "en": "Add account", "ru": "Добавить аккаунт"},
+    "tg.new_account": {"uz": "Yangi akkaunt", "en": "New account", "ru": "Новый аккаунт"},
+    "tg.incoming_count": {"uz": "Ulangandan beri kiruvchi xabarlar: {n}", "en": "Incoming messages since connection: {n}",
+                          "ru": "Входящих с момента подключения: {n}"},
     "tg.login.code": {"uz": "Kod:", "en": "Code:", "ru": "Код:"},
     "tg.login.confirm": {"uz": "Tasdiqlash", "en": "Confirm", "ru": "Подтвердить"},
     "tg.login.password": {"uz": "Parol:", "en": "Password:", "ru": "Пароль:"},
     "tg.login.sign_in": {"uz": "Kirish", "en": "Sign in", "ru": "Войти"},
-    "tg.login.qr_hint": {
-        "uz": "Telefoningizda Telegram → Sozlamalar → Qurilmalar → «Qurilmani ulash» ni bosing va shu kodni "
-              "skanerlang.",
-        "en": "On your phone open Telegram → Settings → Devices → \"Link Desktop Device\" and scan this code.",
-        "ru": "На телефоне откройте Telegram → Настройки → Устройства → «Подключить устройство» и отсканируйте "
-              "этот код."},
+    "tg.login.qr_title": {"ru": "Вход по QR-коду", "en": "Log in by QR code", "uz": "QR-kod orqali kirish"},
+    "tg.login.qr_open": {"ru": "Открой Telegram на телефоне.", "en": "Open Telegram on your phone.", "uz": "Telefonda Telegram’ni oching."},
+    "tg.login.qr_devices": {"ru": "В настройках выбери «Устройства» → «Подключить устройство».",
+                            "en": "In Settings, choose Devices → Link Desktop Device.", "uz": "Sozlamalarda Qurilmalar → Qurilmani ulash bo‘limini tanlang."},
+    "tg.login.qr_scan": {"ru": "Наведи камеру на код.", "en": "Point the camera at the code.", "uz": "Kamerani kodga qarating."},
     "tg.login.qr_no_image": {
         "uz": "QR rasm uchun «qrcode» paketi o'rnatilmagan. Bu havolani QR kodga aylantirib skanerlang:",
         "en": "The \"qrcode\" package isn't installed, so here is the link to turn into a QR code and scan:",
@@ -213,6 +281,11 @@ STRINGS.update({
               "действия, записи из хуков и расписаний и массовые действия всё равно спрашивают."},
     "tg.perm.max_messages": {"uz": "Bir martada o'qiladigan xabarlar:", "en": "Messages read at once:",
                              "ru": "Сообщений за один раз:"},
+    "tg.perm.no_results": {"ru": "Действий с таким названием нет", "en": "No matching actions", "uz": "Mos amal topilmadi"},
+    "tg.perm.count_allow": {"ru": "Разрешено {n}", "en": "Allowed {n}", "uz": "Ruxsat {n}"},
+    "tg.perm.count_confirm": {"ru": "С подтверждением {n}", "en": "Ask first {n}", "uz": "Tasdiq bilan {n}"},
+    "tg.perm.count_deny": {"ru": "Запрещено {n}", "en": "Denied {n}", "uz": "Taqiqlangan {n}"},
+    "tg.perm.for_actions": {"ru": "Для действий ({n})", "en": "Apply to actions ({n})", "uz": "Amallar uchun ({n})"},
     "tg.perm.actions": {"uz": "Amallar bo'yicha qoidalar", "en": "Rules per action", "ru": "Правила по действиям"},
     "tg.perm.search": {"uz": "Amalni qidirish…", "en": "Search actions…", "ru": "Поиск действия…"},
     "tg.perm.action": {"uz": "Amal", "en": "Action", "ru": "Действие"},
@@ -561,14 +634,23 @@ STRINGS.update({
     "chat.copy": {"uz": "Matndan nusxa olish", "en": "Copy Text", "ru": "Копировать текст"},
     "chat.down": {"uz": "Pastga", "en": "Scroll to bottom", "ru": "Вниз"},
     "chat.more": {"uz": "Boshqa", "en": "More", "ru": "Ещё"},
-    "chat.empty.title": {"uz": "Hali xabarlar yo'q…", "en": "No messages here yet…", "ru": "Здесь пока нет сообщений…"},
+    "chat.empty.title": {"uz": "Qanday yordam beray?", "en": "How can I help?", "ru": "Чем помочь?"},
     "chat.empty.text": {"uz": "Dictator'ga vazifa yozing yoki fayl tashlang.",
                         "en": "Write Dictator a task or drop a file here.",
                         "ru": "Напишите Dictator задачу или перетащите файл."},
     "chat.files": {"uz": "{n} ta fayl biriktirildi", "en": "{n} file(s) attached", "ru": "Прикреплено файлов: {n}"},
     "chat.online": {"uz": "onlayn", "en": "online", "ru": "в сети"},
     "chat.typing": {"uz": "yozmoqda…", "en": "typing…", "ru": "печатает…"},
+    "chat.working": {"uz": "Ishlayapti…", "en": "Working…", "ru": "Работаю…"},
+    "nav.chats": {"uz": "Chatlar", "en": "Chats", "ru": "Чаты"},
+    "nav.tasks": {"uz": "Vazifalar", "en": "Tasks", "ru": "Задачи"},
+    "nav.all_chats": {"ru": "Все чаты", "en": "All chats", "uz": "Barcha chatlar"},
+    "nav.accounts": {"uz": "Akkauntlar", "en": "Accounts", "ru": "Аккаунты"},
+    "tg.connected_count": {"uz": "Ulangan akkauntlar: {n}", "en": "Connected accounts: {n}",
+                           "ru": "Аккаунтов на связи — {n}"},
+    "bot.pair.copy": {"uz": "Kodni nusxalash", "en": "Copy code", "ru": "Скопировать код"},
     "chat.stopped": {"uz": "to'xtatildi", "en": "stopped", "ru": "остановлено"},
+    "model.no_match": {"ru": "Моделей не найдено", "en": "No models found", "uz": "Modellar topilmadi"},
     "search.placeholder": {"uz": "Qidirish", "en": "Search", "ru": "Поиск"},
     "menu.title": {"uz": "Menyu", "en": "Menu", "ru": "Меню"},
     "menu.night": {"uz": "Tungi rejim", "en": "Night Mode", "ru": "Ночной режим"},
@@ -819,19 +901,19 @@ STRINGS.update({
     "bypass.hint": {"uz": "Yoqilganda agent hech qanday tasdiqlash so'ramaydi — na kompyuterda, na botda: PowerShell, "
                           "Windows ilovalari, Chrome, fayllar, Telegram xabarlari, MCP serverlar hammasi darhol "
                           "bajariladi, «qilaveraymi?» deb so'ramaydi. Har bir avtomatik ruxsat Faoliyat jurnaliga "
-                          "yoziladi. Bu — hamma chatlar uchun umumiy sozlama; har bir chat sarlavhasidagi ⚡ tugma bilan shu chat uchun alohida yoqish yoki o'chirish mumkin. Faqat kompyuterda yoqiladi; botdan /bypass all off bilan o'chirsa bo'ladi. «Never» "
+                          "yoziladi. Bu — hamma chatlar uchun umumiy sozlama; chat menyusidagi «Suhbat ruxsatlari» orqali shu chat uchun alohida yoqish yoki o'chirish mumkin. Faqat kompyuterda yoqiladi; botdan /bypass all off bilan o'chirsa bo'ladi. «Never» "
                           "qoidalari va Lockdown baribir ishlaydi.",
                     "en": "When on, the agent asks for no confirmation — neither on the PC nor in the bot: PowerShell, "
                           "Windows apps, Chrome, files, Telegram messages and MCP servers all run at once, without "
                           "\"shall I go ahead?\". Every automatic approval is written to the Activity log. It is "
-                          "the setting for every chat; the ⚡ button in a chat's header turns it on or off for that chat alone. "
+                          "the setting for every chat; Chat permissions in the chat menu turns it on or off for that chat alone. "
                           "It is turned on only on the PC; /bypass all off in the bot turns it off. \"Never\" "
                           "rules and Lockdown "
                           "still apply.",
                     "ru": "Когда включено, агент не спрашивает подтверждений — ни на компьютере, ни в боте: "
                           "PowerShell, приложения Windows, Chrome, файлы, сообщения Telegram и MCP-серверы выполняются "
                           "сразу, без «продолжить?». Каждое автоматическое разрешение пишется в журнал. Это общая "
-                          "настройка для всех чатов; кнопка ⚡ в заголовке чата включает или выключает её "
+                          "настройка для всех чатов; пункт «Разрешения чата» в меню позволяет изменить её "
                           "только для этого чата. Включается только на компьютере; в боте /bypass all off выключает. Правила «Никогда» и Lockdown продолжают "
                           "действовать."},
     "bypass.turn_on": {"uz": "Yoqish", "en": "Turn on", "ru": "Включить"},
@@ -953,6 +1035,93 @@ STRINGS.update({
     "btn.confirm": {"uz": "Tasdiqlash", "en": "Confirm", "ru": "Подтвердить"},
     "btn.loosen": {"uz": "Baribir saqlash", "en": "Save anyway", "ru": "Всё равно сохранить"},
     "btn.close": {"uz": "Yopish", "en": "Close", "ru": "Закрыть"},
+    "workspace.projects": {"ru": "Проекты", "en": "Projects", "uz": "Loyihalar"},
+    "workspace.agents": {"ru": "Агенты", "en": "Agents", "uz": "Agentlar"},
+    "workspace.new_project": {"ru": "Новый проект", "en": "New project", "uz": "Yangi loyiha"},
+    "workspace.new_agent": {"ru": "Новый агент", "en": "New agent", "uz": "Yangi agent"},
+    "voice.start": {"ru": "Надиктовать текст", "en": "Dictate text", "uz": "Matnni ovoz bilan kiritish"},
+    "voice.finish": {"ru": "Закончить запись", "en": "Finish recording", "uz": "Yozishni tugatish"},
+    "voice.opening": {"ru": "Включаю микрофон…", "en": "Opening microphone…", "uz": "Mikrofon yoqilmoqda…"},
+    "voice.recording": {"ru": "Идёт запись · {time}", "en": "Recording · {time}", "uz": "Yozilmoqda · {time}"},
+    "voice.decoding": {"ru": "Распознаю речь на этом компьютере…", "en": "Transcribing on this computer…", "uz": "Shu kompyuterda matnga aylantirilmoqda…"},
+    "voice.loading": {"ru": "Подготавливаю локальную модель Whisper…", "en": "Preparing the local Whisper model…", "uz": "Mahalliy Whisper modeli tayyorlanmoqda…"},
+    "voice.unavailable": {"ru": "Компонент диктовки недоступен. Проверьте раздел «Диктовка» в настройках.", "en": "Dictation is unavailable. Check Dictation in Settings.", "uz": "Diktovka mavjud emas. Sozlamalarda Diktovkani tekshiring."},
+    "voice.mic_error": {"ru": "Микрофон недоступен. Проверьте устройство в настройках диктовки и доступ к микрофону в Windows.", "en": "Microphone unavailable. Check the dictation input device and Windows microphone access.", "uz": "Mikrofon mavjud emas. Qurilma va Windows ruxsatlarini tekshiring."},
+    "voice.model_error": {"ru": "Whisper не смог распознать запись. Проверьте модель в настройках диктовки.", "en": "Whisper could not transcribe the recording. Check the model in Dictation settings.", "uz": "Whisper yozuvni matnga aylantira olmadi. Diktovka sozlamalarini tekshiring."},
+    "voice.silent": {"ru": "Речь не распознана. Проверьте микрофон или запишите ещё раз.", "en": "No speech recognized. Check your microphone or try again.", "uz": "Nutq aniqlanmadi. Mikrofonni tekshiring yoki qayta yozing."},
+    "workspace.project_hint": {"ru": "Агент помнит обсуждения из других чатов этого проекта.", "en": "The assistant can recall discussions from other chats in this project.", "uz": "Assistent loyiha ichidagi boshqa chatlar suhbatlarini eslay oladi."},
+    "sheet.start_bot": {"ru": "Запустить бота?", "en": "Start this bot?", "uz": "Bot ishga tushirilsinmi?"},
+    "sheet.account": {"ru": "Аккаунт", "en": "Account", "uz": "Akkaunt"},
+    "sheet.chat": {"ru": "Чат", "en": "Chat", "uz": "Chat"},
+    "sheet.source": {"ru": "Инициатор", "en": "Requested by", "uz": "Tashabbuskor"},
+    "sheet.source.chat": {"ru": "Из чата", "en": "Chat", "uz": "Chat"},
+    "sheet.source.host": {"ru": "Приложение", "en": "Application", "uz": "Ilova"},
+    "sheet.source.schedule": {"ru": "Проверка по расписанию", "en": "Scheduled check", "uz": "Rejalashtirilgan tekshiruv"},
+    "sheet.source.hook": {"ru": "Обработчик события", "en": "Event handler", "uz": "Hodisa ishlovchisi"},
+    "sheet.source.task": {"ru": "Фоновая задача", "en": "Background task", "uz": "Fon vazifasi"},
+    "sheet.source.watch": {"ru": "Наблюдение", "en": "Monitor", "uz": "Kuzatuv"},
+    "sheet.source.automation": {"ru": "Автоматизация", "en": "Automation", "uz": "Avtomatlashtirish"},
+    "sheet.source.unknown": {"ru": "Не указан", "en": "Unspecified", "uz": "Ko‘rsatilmagan"},
+    "sheet.remember": {"ru": "Запомнить этот выбор", "en": "Remember this choice", "uz": "Bu tanlovni eslab qolish"},
+    "sheet.bot": {"ru": "Бот", "en": "Bot", "uz": "Bot"},
+    "sheet.details": {"ru": "Параметры действия", "en": "Action details", "uz": "Amal tafsilotlari"},
+    "workspace.name": {"ru": "Название", "en": "Name", "uz": "Nomi"},
+    "workspace.create": {"ru": "Создать", "en": "Create", "uz": "Yaratish"},
+    "workspace.instructions": {"ru": "Инструкции агента", "en": "Agent instructions", "uz": "Agent ko‘rsatmalari"},
+    "workspace.example": {"ru": "Например, проверяй мои тексты и отмечай места, где теряется смысл.", "en": "For example, review my writing and flag unclear passages.", "uz": "Masalan, matnlarimni tekshir va tushunarsiz joylarni belgilab ber."},
+    "workspace.move": {"ru": "Переместить в проект", "en": "Move to project", "uz": "Loyihaga ko‘chirish"},
+    "workspace.unfile": {"ru": "Вернуть в недавние", "en": "Move to Recents", "uz": "Oxirgi suhbatlarga qaytarish"},
+    "workspace.compose": {"ru": "Создать чат, проект или агента", "en": "Create a chat, project or agent", "uz": "Suhbat, loyiha yoki agent yaratish"},
+    "workspace.in_project": {"ru": "Новый чат в проекте «{name}»", "en": "New chat in {name}", "uz": "{name} loyihasida yangi suhbat"},
+    "workspace.permissions": {"ru": "Разрешения чата", "en": "Chat permissions", "uz": "Suhbat ruxsatlari"},
+    "sidebar.assistant": {"ru": "AI Assistant", "en": "AI Assistant", "uz": "AI Assistant"},
+    "sidebar.recents": {"ru": "Недавние", "en": "Recents", "uz": "Oxirgi suhbatlar"},
+    "chat.effort.scope": {"ru": "Уровень рассуждения для всех чатов", "en": "Reasoning level for all chats",
+                          "uz": "Barcha suhbatlar uchun fikrlash darajasi"},
+    "chat.effort.auto": {"ru": "Авто", "en": "Auto", "uz": "Avto"},
+    "chat.effort.none": {"ru": "Выкл.", "en": "Off", "uz": "O‘chiq"},
+    "chat.effort.minimal": {"ru": "Минимальный", "en": "Minimal", "uz": "Minimal"},
+    "chat.effort.low": {"ru": "Низкий", "en": "Low", "uz": "Past"},
+    "chat.effort.medium": {"ru": "Средний", "en": "Medium", "uz": "O‘rtacha"},
+    "chat.effort.high": {"ru": "Высокий", "en": "High", "uz": "Yuqori"},
+    "chat.effort.xhigh": {"ru": "Очень высокий", "en": "Extra high", "uz": "Juda yuqori"},
+    "chat.effort.max": {"ru": "Максимальный", "en": "Maximum", "uz": "Maksimal"},
+    "step.details": {"ru": "Подробности шага", "en": "Step details", "uz": "Qadam tafsilotlari"},
+    "step.work": {"ru": "Ход работы", "en": "Activity", "uz": "Ish jarayoni"},
+    "step.older": {"ru": "Предыдущих шагов · {n}", "en": "Earlier steps · {n}", "uz": "Avvalgi qadamlar · {n}"},
+    "step.group": {"ru": "Ход работы · {n}", "en": "Activity · {n}", "uz": "Ish jarayoni · {n}"},
+    "step.sending": {"ru": "Отправляю запрос", "en": "Sending request", "uz": "So‘rov yuborilmoqda"},
+    "step.wait": {"ru": "Ожидаю ответ модели", "en": "Waiting for model", "uz": "Model javobi kutilmoqda"},
+    "step.approval": {"ru": "Ожидаю подтверждение", "en": "Waiting for approval", "uz": "Tasdiq kutilmoqda"},
+    "step.queue": {"ru": "В очереди · позиция {n}", "en": "Queued · position {n}", "uz": "Navbat · o‘rin {n}"},
+    "step.reply": {"ru": "Пишу ответ", "en": "Writing reply", "uz": "Javob yozilmoqda"},
+    "step.shell": {"ru": "Терминал", "en": "Terminal", "uz": "Terminal"},
+    "step.read": {"ru": "Чтение файла", "en": "Read file", "uz": "Faylni o‘qish"},
+    "step.write": {"ru": "Запись файла", "en": "Write file", "uz": "Faylni yozish"},
+    "step.edit": {"ru": "Изменение файла", "en": "Edit file", "uz": "Faylni tahrirlash"},
+    "step.search": {"ru": "Поиск по файлам", "en": "Search files", "uz": "Fayllardan qidirish"},
+    "step.web": {"ru": "Поиск в интернете", "en": "Search the web", "uz": "Internetdan qidirish"},
+    "step.tools": {"ru": "Поиск инструмента", "en": "Find tool", "uz": "Vosita qidirish"},
+    "step.call": {"ru": "Вызов инструмента", "en": "Call tool", "uz": "Vositani chaqirish"},
+    "step.messages": {"ru": "Чтение сообщений", "en": "Read messages", "uz": "Xabarlarni o‘qish"},
+    "step.attachment": {"ru": "Открытие вложения", "en": "Open attachment", "uz": "Ilovani ochish"},
+    "step.page": {"ru": "Чтение страницы", "en": "Read page", "uz": "Sahifani o‘qish"},
+    "step.exit": {"ru": "Код выхода {n}", "en": "Exit code {n}", "uz": "Chiqish kodi {n}"},
+    "step.time": {"ru": "Время выполнения · {n} с", "en": "Duration · {n} s", "uz": "Davomiyligi · {n} s"},
+    "step.failed": {"ru": "Ошибка", "en": "Failed", "uz": "Xato"},
+    "step.running": {"ru": "Выполняется", "en": "Running", "uz": "Bajarilmoqda"},
+    "step.completed": {"ru": "Завершено", "en": "Completed", "uz": "Yakunlandi"},
+    "step.stopped": {"ru": "Остановлено", "en": "Stopped", "uz": "To‘xtatildi"},
+    "step.unconfirmed": {"ru": "Результат не получен", "en": "No result received", "uz": "Natija olinmadi"},
+    "attachment.preview": {"uz": "Biriktirmalar", "en": "Attachment preview", "ru": "Просмотр вложений"},
+    "attachment.preview_count": {"uz": "Fayllar · {n}", "en": "Attachments · {n}", "ru": "Вложения · {n}"},
+    "attachment.caption": {"uz": "Izoh yozing…", "en": "Add a caption…", "ru": "Добавить подпись…"},
+    "attachment.save": {"uz": "Faylni saqlash…", "en": "Save file…", "ru": "Сохранить файл…"},
+    "attachment.missing": {"uz": "Fayl mavjud emas", "en": "File unavailable", "ru": "Файл недоступен"},
+    "attachment.open_photo": {"uz": "Rasmni ochish", "en": "Open image", "ru": "Открыть изображение"},
+    "attachment.unavailable": {"uz": "Asl fayl endi mahalliy xotirada yo‘q.", "en": "The original file is no longer in local storage.",
+                               "ru": "Исходный файл больше не доступен в локальном хранилище."},
+    "attachment.clipboard": {"uz": "Skrinshot", "en": "Screenshot", "ru": "Снимок экрана"},
     "app.already_running": {"uz": "Dictator allaqachon ishlayapti (tray'ga qarang).",
                             "en": "Dictator is already running (look in the tray).",
                             "ru": "Dictator уже запущен (посмотрите в трее)."},
@@ -1569,24 +1738,31 @@ STRINGS.update({
     "skills.kind.hook": {"uz": "hook", "en": "hook", "ru": "хук"},
 })
 
+STRINGS.update({
+    "runtime.provision": {"uz": "Agentning kompyuteri tayyorlanmoqda…", "en": "Preparing the agent environment…",
+                          "ru": "Подготавливается среда агента…"},
+    "runtime.install_stage": {"uz": "Hermes o'rnatilmoqda ({step}/{total}): {stage}",
+                              "en": "Installing Hermes ({step}/{total}): {stage}",
+                              "ru": "Установка Hermes ({step}/{total}) · {stage}"},
+    "runtime.install_failed": {"uz": "O'rnatish muvaffaqiyatsiz: {error}", "en": "Installation failed: {error}",
+                               "ru": "Ошибка установки: {error}"},
+    "runtime.boot": {"uz": "Agent ishga tushmoqda ({attempt}/{total})…", "en": "Starting the agent ({attempt}/{total})…",
+                     "ru": "Запускается агент, попытка {attempt} из {total}…"},
+    "runtime.boot_failed": {"uz": "Agent ishga tushmadi: {error}", "en": "Agent startup failed: {error}",
+                            "ru": "Ошибка запуска агента: {error}"},
+    "runtime.timeout": {"uz": "Agent javob bermadi. Jurnalni tekshiring.", "en": "The agent timed out. Open Activity for details.",
+                        "ru": "Время ожидания истекло. Подробности в разделе «Журнал»."},
+    "runtime.slow": {"uz": "Agent javob bermayapti…", "en": "Waiting for the agent to respond…", "ru": "Ждём ответа агента…"},
+    "runtime.config_rejected": {"uz": "Hermes sozlamani rad etdi (exit 78)", "en": "Hermes rejected its configuration (exit 78).",
+                                "ru": "Hermes отклонил настройки (код 78)."},
+})
+
 _lang = "uz"
-
-
-def system_language() -> str:
-    try:
-        code = (locale.getlocale()[0] or "").lower()
-    except ValueError:
-        code = ""
-    if code.startswith(("ru", "russian")):
-        return "ru"
-    if code.startswith(("en", "english")):
-        return "en"
-    return "uz"
 
 
 def set_language(lang: str) -> None:
     global _lang
-    _lang = lang if lang in ("uz", "en", "ru") else system_language()
+    _lang = resolve_language(lang)
 
 
 def language() -> str:

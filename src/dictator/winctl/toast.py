@@ -1,7 +1,7 @@
 """Windows toast notifications for an unpackaged app (study 07 §5.3).
 
 An unpackaged process can show toasts only under a registered AppUserModelID. Dictator registers
-`HKCU\\Software\\Classes\\AppUserModelId\\Telegram.Dictator` (DisplayName, IconUri) — a per-user key, no admin —
+`HKCU\\Software\\Classes\\AppUserModelId\\Dictator.Local` (DisplayName, IconUri) — a per-user key, no admin —
 and sets the same id on its own process. Toast XML is built with escaped values only.
 """
 from __future__ import annotations
@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-AUMID = "Telegram.Dictator"
-DISPLAY_NAME = "Dictator"
+AUMID = "Dictator.Local"
+DISPLAY_NAME = "Dictator Local"
 REMINDER_GROUP = "reminders"
 _AUMID_KEY = rf"Software\Classes\AppUserModelId\{AUMID}"
 

@@ -15,7 +15,7 @@ from . import materialize, shield
 from .manager import HOOKS_DIR
 from .text import t
 
-OWN_PLUGINS = frozenset({"harness-web", "harness-guard", "harness-context"})
+OWN_PLUGINS = frozenset({"harness-web", "harness-guard", "harness-context", "harness-activity"})
 MAX_SKILLS = 400
 
 

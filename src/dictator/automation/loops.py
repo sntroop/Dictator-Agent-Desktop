@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core.monitoring import tracking
 from .common import AutomationError, ListStore, Runner, is_silent, iso, now, parse_iso, retryable
 from .text import tr
 
@@ -314,9 +315,10 @@ class ChatLoops:
         error: Exception | None = None
         reply = ""
         try:
-            reply, _tools = await self.runner.in_chat(loop.chat, loop_prompt(loop, final),
-                                                      agent=str(loop.agent) if loop.agent is not None else None,
-                                                      own=f"🔁 /loop #{loop.id}: {loop.title}")
+            with tracking(self.runner, "loop", loop.id):
+                reply, _tools = await self.runner.in_chat(loop.chat, loop_prompt(loop, final),
+                                                          agent=str(loop.agent) if loop.agent is not None else None,
+                                                          own=f"🔁 /loop #{loop.id}: {loop.title}")
         except asyncio.CancelledError:
             self._running.pop(loop.id, None)
             raise

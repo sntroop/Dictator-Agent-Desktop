@@ -503,6 +503,7 @@ class ProxyServer:
         r.add_get("/harness/models/status", self.models_status)
         r.add_get("/harness/models/files/{name:.+}", self.models_file)
         r.add_post("/harness/builtin", self.builtin)
+        r.add_post("/harness/activity", self.tool_activity)
         r.add_post("/harness/egress", self.egress)
         r.add_get("/harness/guardian/next", self.guardian_next)
         r.add_post("/harness/guardian/result", self.guardian_result)
@@ -665,6 +666,17 @@ class ProxyServer:
                 await response.write(chunk)
         await response.write_eof()
         return response
+
+    async def tool_activity(self, request: web.Request) -> web.Response:
+        if request.content_length is not None and request.content_length > 64000:
+            return _json(413, {"ok": False})
+        try:
+            data = await request.json()
+        except ValueError:
+            return _json(400, {"ok": False})
+        if isinstance(data, dict) and self.harness.turns:
+            self.harness.turns.observe_tool(data, self.redactor.redact)
+        return web.Response(status=204)
 
     async def builtin(self, request: web.Request) -> web.Response:
         try:

@@ -38,6 +38,13 @@ class ConfirmRequest:
     chat: str | None = None       # chat that caused it, if any
     id: str = ""                  # filled by ApprovalCenter
 
+    # Optional structured desktop presentation. Other desks use the full title/text above.
+    action_label: str = ""
+    facts: tuple[tuple[str, str], ...] = ()
+    details: tuple[str, ...] = ()
+    notices: tuple[str, ...] = ()
+    source: str = ""
+
     def remember_key(self) -> str:
         return self.key or f"{self.kind}|{self.title}"
 
@@ -243,7 +250,7 @@ TurnLine = dict[str, Any]   # one NDJSON line: {"delta":..}, {"progress":..}, {"
 class TurnService(Protocol):
     def message(self, chat: str, text: str, *, files: list[dict[str, Any]] | None = None,
                 audio: bytes | None = None, own: str | None = None, agent: str | None = None,
-                plan: bool = False, temporary: bool = False) -> AsyncIterator[TurnLine]: ...
+                plan: bool = False, temporary: bool = False, desktop: bool = False) -> AsyncIterator[TurnLine]: ...
 
     async def cancel(self, chat: str, agent: str | None = None) -> bool: ...
 

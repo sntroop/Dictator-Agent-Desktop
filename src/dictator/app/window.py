@@ -7,7 +7,6 @@ The ☰ button slides in a drawer with night mode, language, start/stop and "abo
 from __future__ import annotations
 
 import asyncio
-import base64
 import mimetypes
 import os
 import re
@@ -16,8 +15,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QEasingCurve,
+    QBuffer,
     QEvent,
+    QIODevice,
     QModelIndex,
     QPoint,
     QRectF,
@@ -25,11 +25,11 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QVariantAnimation,
+    Signal,
 )
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter, QPaintEvent, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QKeySequence, QPainter, QPaintEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QDialog,
     QFileDialog,
     QFormLayout,
@@ -55,20 +55,34 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
+    QTabWidget,
+    QToolButton,
+    QTreeView,
     QVBoxLayout,
     QWidget,
 )
 
+from ..api.activity import finish_steps, update_steps
 from ..contracts import BOT_CHAT, LOCAL_CHAT
+from ..core.chat_projects import first_chat_title, message_preview, plain
 from ..core.harness import Harness
 from ..core.jsonstore import atomic_write_json, load_json
 from . import icons, theme
+from .attachments import AttachmentPreview
 from .bridge import Bridge
-from .chat_controls import ChatBypassButton, ChatModelButton
-from .chatview import AttachStrip, InputBar, MessageView, recolor, tool_button
+from .chat_controls import ChatModelButton, ChatPermissionMenu, EffortButton
+from .chat_voice import ChatVoice
+from .chatview import AttachStrip, InputBar, MessageView, Wallpaper, recolor, tool_button
 from .i18n import language, tr
-from .keys import has_model_key
+from .keys import has_model_key, model_connected
 from .logo import LogoBadge
+from .menu_motion import SlideExposure, spring
+from .motion import DockIndicator, PageSlide, StackMotion, Switch
+from .settings_heading import HeaderFrost, SettingsHeading
+from .sheets import Sheet, sheet_host, text_sheet
+from .sheets import label as sheet_label
+from .turn_activity import step_title
+from .workspace_sidebar import AgentEditor, LibrarySection, SectionBody, SectionToggle, SidebarSearch
 
 PROVIDERS = [
     # id, title, default base URL, default model
@@ -158,13 +172,7 @@ def ask_bypass(parent: QWidget, h: Harness, on: bool) -> bool:
 
 
 def chat_title(messages: list[dict]) -> str:
-    """A chat is named after its first message, like a new conversation in a messenger."""
-    for m in messages:
-        if m.get("role") == "user":
-            text = plain(str(m.get("text", "")).replace("📎", ""), 48)
-            if text:
-                return text
-    return tr("chat.new_title")
+    return first_chat_title(messages) or tr("chat.new_title")
 
 
 CHAT_COLORS = ("blue", "violet", "green", "orange", "cyan", "pink", "red")
@@ -183,6 +191,8 @@ def chat_source(chat: str) -> str:
     """Where a conversation happened: "desktop" (this window), "bot" (the Telegram bot), "api" (another app)."""
     if chat.startswith("local-"):
         return "desktop"
+    if re.fullmatch(r"agent-\d+-\d+", chat):
+        return "agent"
     return "bot" if chat == BOT_CHAT else "api"
 
 
@@ -194,13 +204,7 @@ def chat_name(chat: str, messages: list[dict]) -> str:
 
 
 def chat_glyph(chat: str) -> str:
-    return {"bot": "bot", "api": "link"}.get(chat_source(chat), "")
-
-
-def plain(text: str, limit: int = 120) -> str:
-    """One line of preview text from Markdown."""
-    text = re.sub(r"[`*_>#~\[\]]|\(https?://[^)]*\)", "", text or "")
-    return " ".join(text.split())[:limit]
+    return {"bot": "bot", "api": "link", "agent": "person"}.get(chat_source(chat), "")
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -208,9 +212,10 @@ def plain(text: str, limit: int = 120) -> str:
 
 
 class Avatar(QWidget):
-    def __init__(self, color: str, glyph: str = "", letter: str = "", size: int = 42):
+    def __init__(self, color: str, glyph: str = "", letter: str = "", size: int = 42, *, tile=False):
         super().__init__()
         self.color, self.glyph, self.letter = color, glyph, letter
+        self.tile = tile
         self.setFixedSize(size, size)
 
     def set_look(self, color: str, letter: str, glyph: str | None = None) -> None:
@@ -221,7 +226,7 @@ class Avatar(QWidget):
 
     def paintEvent(self, _e: QPaintEvent) -> None:  # noqa: N802
         p = QPainter(self)
-        theme.paint_avatar(p, QRectF(self.rect()), self.color, self.glyph, self.letter)
+        theme.paint_avatar(p, QRectF(self.rect()), self.color, self.glyph, self.letter, tile=self.tile)
         p.end()
 
 
@@ -232,6 +237,8 @@ class ElidedLabel(QLabel):
     became the window's minimum width and the window could no longer be made narrower.
     """
 
+    full_text_changed = Signal()
+
     def __init__(self, text: str = ""):
         super().__init__()
         self._full = ""
@@ -239,8 +246,11 @@ class ElidedLabel(QLabel):
         self.setText(text)
 
     def setText(self, text: str) -> None:  # noqa: N802 - QLabel API
+        changed = self._full != (text or "")
         self._full = text or ""
         self._elide()
+        if changed:
+            self.full_text_changed.emit()
 
     def full_text(self) -> str:
         return self._full
@@ -266,14 +276,14 @@ class ElidedLabel(QLabel):
 class TopBar(QWidget):
     """The header above a page: [back arrow], avatar, title, subtitle (accent when "active"), then action buttons."""
 
-    def __init__(self, key: str, title: str, back: Callable[[], None] | None = None):
+    def __init__(self, key: str, title: str, back: Callable[[], None] | None = None, *, assistant=False):
         super().__init__()
         self.setObjectName("TopBar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setFixedHeight(56)
+        self.setFixedHeight(56 if key == "chat" else 52)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(16 if back is None else 6, 0, 10, 0)
-        lay.setSpacing(12)
+        lay.setContentsMargins(0 if key == "chat" else 10, 0, 0 if key == "chat" else 10, 0)
+        lay.setSpacing(8)
         self.back: QWidget | None = None
         if back is not None:
             self.back = tool_button("back", tr("guide.back"), 22, 40)
@@ -282,24 +292,64 @@ class TopBar(QWidget):
             theme.on_change(self, lambda _c: alive(self) and recolor(self.back))
             lay.addWidget(self.back)
         color, glyph = PAGE_LOOK.get(key, ("blue", "info"))
-        self.avatar = Avatar(color, glyph, "D" if not glyph else "", 40)
-        lay.addWidget(self.avatar)
-        col = QVBoxLayout()
-        col.setSpacing(0)
-        col.addStretch()
-        self.title = ElidedLabel(title)
-        self.title.setObjectName("TopTitle")
-        self.subtitle = ElidedLabel()
-        self.subtitle.setObjectName("TopSubtitle")
-        col.addWidget(self.title)
-        col.addWidget(self.subtitle)
-        col.addStretch()
-        lay.addLayout(col, 1)
-        self.actions = QHBoxLayout()
-        self.actions.setSpacing(2)
-        lay.addLayout(self.actions)
+        self.heading = None
+        self.scroll_viewport = None
+        if key == "chat":
+            self.avatar = LogoBadge(32) if assistant else Avatar(color, glyph, "D" if not glyph else "", 32)
+            self.title = ElidedLabel(title)
+            self.title.setObjectName("TopTitle")
+            self.subtitle = ElidedLabel()
+            self.subtitle.setObjectName("TopSubtitle")
+            identity = QFrame()
+            identity.setObjectName("ChatIdentity")
+            ident = QHBoxLayout(identity)
+            ident.setContentsMargins(4, 0, 12, 0)
+            ident.setSpacing(8)
+            ident.addWidget(self.avatar)
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            col.addStretch()
+            col.addWidget(self.title)
+            col.addWidget(self.subtitle)
+            col.addStretch()
+            ident.addLayout(col, 1)
+        else:
+            self.setObjectName("SettingsNavBar")
+            self.heading = identity = SettingsHeading(title, glyph)
+        identity.setFixedHeight(40)
+        identity.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        lay.addWidget(identity, 100)
+        if key == "chat":
+            def fit_identity():
+                for label in (self.title, self.subtitle):
+                    label.ensurePolished()
+                width = max(label.fontMetrics().horizontalAdvance(label.full_text()) for label in (self.title, self.subtitle))
+                identity.setMaximumWidth(min(400, max(95, width + 65)))
+
+            for label in (self.title, self.subtitle):
+                label.full_text_changed.connect(fit_identity)
+            theme.on_change(identity, lambda _c: fit_identity())
+            QTimer.singleShot(0, identity, fit_identity)
+            fit_identity()
+            lay.addStretch(1)
+        action_bar = QFrame()
+        action_bar.setFixedHeight(40)
+        action_bar.setObjectName("ChatActions" if key == "chat" else "PageActions")
+        self.actions = QHBoxLayout(action_bar)
+        self.actions.setContentsMargins(4, 0, 4, 0)
+        self.actions.setSpacing(0)
+        lay.addWidget(action_bar)
+
+    def wheelEvent(self, event):  # noqa: N802
+        if self.scroll_viewport is not None:
+            QApplication.sendEvent(self.scroll_viewport, event)
+        else:
+            super().wheelEvent(event)
 
     def set_subtitle(self, text: str, active: bool = False) -> None:
+        if self.heading is not None:
+            self.heading.set_subtitle(text)
+            return
         if self.subtitle.full_text() != text:
             self.subtitle.setText(text)
         if self.subtitle.property("active") != active:
@@ -329,9 +379,9 @@ class SettingsShell(QWidget):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         holder = QWidget()
         hl = QHBoxLayout(holder)
-        hl.setContentsMargins(12, 12, 12, 8)
+        hl.setContentsMargins(14, 12, 14, 12)
         hl.addStretch()
-        content.setMaximumWidth(760)
+        content.setMaximumWidth(650)
         hl.addWidget(content, 100)
         hl.addStretch()
         scroll.setWidget(holder)
@@ -342,6 +392,63 @@ class SettingsShell(QWidget):
         lay.addLayout(self.foot_slot)
         self.scroll = scroll
         self.content = content
+        self._scroll_areas = [scroll, *content.findChildren(QScrollArea), *content.findChildren(QTreeView),
+                              *content.findChildren(QListWidget)]
+        self.top.scroll_viewport = scroll.viewport()
+        self.frost = HeaderFrost(self.top, scroll)
+        self._overlay = False
+        self._set_overlay(True)
+        scroll.viewport().installEventFilter(self)
+        for area in self._scroll_areas:
+            area.verticalScrollBar().valueChanged.connect(self._scroll_heading)
+        for tabs in content.findChildren(QTabWidget):
+            tabs.currentChanged.connect(self._scroll_heading)
+
+    def _set_overlay(self, overlay):
+        if self._overlay == overlay:
+            return
+        self._overlay = overlay
+        if overlay:
+            self.layout().removeWidget(self.top)
+            self.top.setParent(self.scroll.parentWidget())
+            self.top.raise_()
+        else:
+            self.top.setParent(self)
+            self.layout().insertWidget(0, self.top)
+        self.scroll.widget().layout().setContentsMargins(14, 12 + (self.top.height() if overlay else 0), 14, 12)
+        self.frost.setVisible(overlay)
+        self.top.show()
+        self._place_header()
+
+    def _place_header(self):
+        if self._overlay:
+            self.top.setGeometry(0, 0, self.scroll.viewport().width(), self.top.height())
+            self.frost.setGeometry(self.top.rect())
+            self.frost.schedule()
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if watched is self.scroll.viewport() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._place_header()
+        return super().eventFilter(watched, event)
+
+    def _scroll_heading(self, *_):
+        offset = 0
+        for area in self._scroll_areas:
+            if not area.isVisibleTo(self):
+                continue
+            bar = area.verticalScrollBar()
+            if bar.maximum() <= 0:
+                continue
+            unit = (max(1, area.fontMetrics().height()) if isinstance(area, (QListWidget, QTreeView)) and
+                    area.verticalScrollMode() == area.ScrollMode.ScrollPerItem else 1)
+            travel = min(64, bar.maximum() * unit)
+            offset = max(offset, 64 * bar.value() * unit / travel)
+        self.top.heading.follow(offset)
+        outer_bar = self.scroll.verticalScrollBar()
+        if self.sender() is outer_bar:
+            self.frost.schedule(invalidate=False)
+        elif outer_bar.value() or not offset:
+            self.frost.schedule()
 
     def set_guide(self, head: QWidget | None, foot: QWidget | None) -> None:
         """Put the guide's bars around this page (or take them away); the back arrow hides meanwhile."""
@@ -352,6 +459,7 @@ class SettingsShell(QWidget):
                     w.hide()
             if bar is not None:
                 slot.addWidget(bar)
+        self._set_overlay(head is None)
         if self.top.back is not None:
             self.top.back.setVisible(head is None)
 
@@ -363,16 +471,18 @@ class SettingsShell(QWidget):
 # pages
 
 
-class ChatPage(QWidget):
+class ChatPage(Wallpaper):
     """The desktop "AI Assistant" chat (chat id local-1)."""
 
     def __init__(self, h: Harness, bridge: Bridge, chat: str = LOCAL_CHAT,
                  on_activity: Callable[[], None] | None = None, on_new: Callable[[], None] | None = None,
                  on_delete: Callable[[], None] | None = None, on_pin: Callable[[], None] | None = None,
-                 is_pinned: Callable[[], bool] | None = None):
+                 is_pinned: Callable[[], bool] | None = None, open_page: Callable[[str], None] | None = None,
+                 open_monitors: Callable[[QWidget], None] | None = None):
         super().__init__()
         self.h, self.bridge, self.chat = h, bridge, chat
         self.on_activity = on_activity or (lambda: None)
+        self.open_page = open_page
         self.on_new = on_new
         self.on_delete = on_delete
         self.on_pin = on_pin
@@ -380,18 +490,25 @@ class ChatPage(QWidget):
         self.messages: list[dict] = []
         self.live = ""
         self.progress = ""
+        self._turn_message: dict | None = None
+        self._steps: list[dict] = []
         self.busy = False
         self.attachments: list[dict] = []
+        self._pending_media: dict | None = None
         self.turn_over: asyncio.Event | None = None   # set on the harness loop when this page's turn has ended
         self.setAcceptDrops(True)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
-        self.top = TopBar("chat", tr("app.name"))
-        self.more = tool_button("more", tr("chat.more"))
+        lay.setContentsMargins(12, 3, 12, 12)
+        lay.setSpacing(2)
+        self.source = chat_source(chat)
+        self.top = TopBar("chat", tr("app.name"), assistant=self.source == "desktop")
+        self.top.setObjectName("ChatHeader")
+        self.more = tool_button("more_horizontal", tr("chat.more"), 20, 32)
         menu = QMenu(self)
         self.new_action = menu.addAction(tr("btn.new_chat"), self.new_chat)
         self.attach_action = menu.addAction(tr("btn.attach"), self.attach)
+        self.move_menu = menu.addMenu(tr("workspace.move"))
+        self.move_menu.menuAction().setVisible(False)
         self.pin_action = menu.addAction(tr("chat.pin"), lambda: self.on_pin and self.on_pin())
         self.pin_action.setVisible(on_pin is not None)
         self.delete_action = menu.addAction(tr("chat.delete"), lambda: self.on_delete and self.on_delete())
@@ -401,15 +518,24 @@ class ChatPage(QWidget):
         self.more.setPopupMode(self.more.ToolButtonPopupMode.InstantPopup)
         # this chat's own settings: its model and its bypass permissions (core.chat_settings)
         self.model_button = ChatModelButton(h, bridge, chat)
-        self.bypass_button = ChatBypassButton(h, chat)
-        self.top.actions.addWidget(self.model_button)
-        self.top.actions.addSpacing(4)
-        self.top.actions.addWidget(self.bypass_button)
-        self.top.actions.addSpacing(2)
+        self.permission_menu = ChatPermissionMenu(h, chat, self)
+        menu.insertMenu(self.delete_action, self.permission_menu)
+        self.model_button.setMaximumWidth(135)
+        self.effort_button = EffortButton(h, self.model_button)
+        self.compose_button = tool_button("compose", tr("btn.new_chat"), 18, 32)
+        self.compose_button.clicked.connect(self.new_chat)
+        self.compose_button.setVisible(on_new is not None)
+        self.top.actions.addWidget(self.compose_button)
+        if open_monitors:
+            self.monitor_button = tool_button("monitors", tr("monitor.title"), 18, 32)
+            self.monitor_button.clicked.connect(lambda: open_monitors(self.monitor_button))
+            self.monitor_button.setAccessibleName(tr("monitor.title"))
+            self.monitor_button.setToolTip(tr("monitor.title"))
+            self.top.actions.addWidget(self.monitor_button)
+            self.top.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.top.actions.addWidget(self.more)
         lay.addWidget(self.top)
-        self.source = chat_source(chat)
-        self.banner = QLabel(tr(f"chat.src.{self.source}_note")) if self.source != "desktop" else None
+        self.banner = QLabel(tr(f"chat.src.{self.source}_note")) if self.source in ("api", "bot") else None
         if self.banner is not None:
             self.banner.setObjectName("SourceBanner")
             self.banner.setWordWrap(True)
@@ -417,13 +543,19 @@ class ChatPage(QWidget):
             lay.addWidget(self.banner)
         if self.source != "desktop":
             self.top.avatar.set_look(chat_color(chat), "", chat_glyph(chat))
-        self.view = MessageView()
+        self.view = MessageView(shared_background=True, uploads=h.paths.uploads)
         lay.addWidget(self.view, 1)
-        self.strip = AttachStrip()
-        self.strip.cleared.connect(self.clear_attachments)
+        self.strip = AttachStrip(h.paths.uploads)
+        self.strip.removed.connect(self.remove_attachment)
+        self.strip.review.clicked.connect(self.preview_files)
         lay.addWidget(self.strip)
         self.bar = InputBar(self.send, self.attach)
-        self.bar.input.files.connect(self.add_files)
+        self.voice = ChatVoice(self.bar, h.components.get("dictation"), bridge)
+        self.bar.controls.insertWidget(1, self.model_button)
+        self.bar.controls.insertWidget(2, self.effort_button)
+        self.bar.input.files.connect(lambda paths: self.add_files(paths, preview=True))
+        self.bar.input.photo.connect(lambda image: self.add_photo(image, preview=True))
+        self.preview = None
         lay.addWidget(self.bar)
         self.input = self.bar.input
         self._render_timer = QTimer(self, interval=80, singleShot=True)
@@ -446,6 +578,11 @@ class ChatPage(QWidget):
         super().showEvent(e)
         self.show_header()
 
+    def hideEvent(self, event) -> None:  # noqa: N802
+        if self.bar.voice_state in ("opening", "recording"):
+            self.voice.cancel()
+        super().hideEvent(event)
+
     def _status_changed(self, _status: object) -> None:
         if self.isVisible():                      # a hidden page refreshes in showEvent
             self.show_header()
@@ -461,7 +598,10 @@ class ChatPage(QWidget):
         self.attach_action.setIcon(icons.icon("attach", c.muted, 20))
         self.delete_action.setIcon(icons.icon("trash", c.danger, 20))
         self._pin_look()
-        recolor(self.more)
+        recolor(self.more, c.text)
+        recolor(self.compose_button, c.text)
+        if hasattr(self, "monitor_button"):
+            recolor(self.monitor_button, c.text)
         if self.banner is not None:
             self.banner.setStyleSheet(f"#SourceBanner {{ background: {c.accent_soft}; color: {c.text}; "
                                       f"border-bottom: 1px solid {c.divider}; padding: 8px 16px; }}")
@@ -481,14 +621,19 @@ class ChatPage(QWidget):
 
     def show_header(self) -> None:
         self.model_button.refresh()
-        self.bypass_button.refresh()
+        self.effort_button.refresh()
+        self.permission_menu.refresh()
         st = self.h.status
         if self.busy:
-            self.top.set_subtitle(self.progress or tr("chat.typing"), True)
+            status = self.progress or tr("chat.typing")
         elif st.phase == "ready":
-            self.top.set_subtitle(tr("chat.online"), True)
+            status = tr("chat.online")
         else:
-            self.top.set_subtitle(tr("phase." + st.phase).lower())
+            status = tr("phase." + st.phase).lower()
+        project = self.h.chat_projects.owner(self.chat)
+        if project:
+            status += " · " + project
+        self.top.set_subtitle(status, self.busy or st.phase == "ready")
 
     # kept for callers of the old page: re-render everything
     def render(self) -> None:
@@ -498,10 +643,11 @@ class ChatPage(QWidget):
     # attachments ------------------------------------------------------------------------------------------------
     def attach(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, tr("btn.attach"))
-        self.add_files(paths)
+        self.add_files(paths, preview=True)
 
-    def add_files(self, paths: list[str]) -> None:
+    def add_files(self, paths: list[str], *, preview=False) -> None:
         """Attach files up to the message limits (count and total size); the rest are named in a notice."""
+        before = len(self.attachments)
         total = sum(a.get("size", 0) for a in self.attachments)
         skipped: list[str] = []
         for p in paths:
@@ -513,30 +659,84 @@ class ChatPage(QWidget):
                 if len(self.attachments) >= MAX_FILES or total + size > MAX_FILE_BYTES:
                     skipped.append(path.name)
                     continue
-                data = path.read_bytes()
+                with path.open("rb") as source:
+                    data = source.read(MAX_FILE_BYTES - total + 1)
+                if total + len(data) > MAX_FILE_BYTES:
+                    skipped.append(path.name)
+                    continue
             except OSError:
                 skipped.append(path.name)
                 continue
-            total += size
+            total += len(data)
             self.attachments.append({"name": path.name, "mime_type": mimetypes.guess_type(p)[0] or "",
-                                     "data": base64.b64encode(data).decode(), "size": size})
-        self.strip.show_files([a["name"] for a in self.attachments])
+                                     "data": data, "size": len(data)})
+        self._update_files(skipped)
+        if preview and len(self.attachments) > before:
+            self.preview_files()
+
+    def add_photo(self, image: QImage, *, preview=False) -> None:
+        if image.isNull():
+            return
+        name = f"{tr('attachment.clipboard')} {time.strftime('%Y-%m-%d %H-%M-%S')}.png"
+        buf = QBuffer()
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        if (len(self.attachments) >= MAX_FILES or not image.save(buf, "PNG")
+                or buf.size() + sum(f["size"] for f in self.attachments) > MAX_FILE_BYTES):
+            self._update_files([name])
+            return
+        self.attachments.append({"name": name, "mime_type": "image/png", "data": bytes(buf.data()), "size": buf.size()})
+        self._update_files()
+        if preview:
+            self.preview_files()
+
+    def preview_files(self):
+        if self.busy or self.preview is not None or not self.attachments:
+            return
+        preview = AttachmentPreview(self.attachments, self.input.toPlainText(), self.h.paths.uploads, self)
+        self.preview = preview
+
+        def finish(result):
+            self.preview = None
+            self.attachments = preview.files
+            caption = preview.caption.toPlainText()
+            if caption != self.input.toPlainText():
+                self.input.setPlainText(caption)
+            self._update_files()
+            if result == QDialog.DialogCode.Accepted and not self.busy:
+                self.send()
+
+        preview.finished.connect(finish)
+        preview.open()
+
+    def _update_files(self, skipped: list[str] | None = None) -> None:
+        self.strip.show_files(self.attachments)
+        self.bar.has_files = bool(self.attachments)
+        self.bar.refresh()
         self.input.setFocus()
         if skipped:
             QMessageBox.information(self, tr("app.name"), tr("chat.files_skipped", n=MAX_FILES,
                                                              mb=MAX_FILE_BYTES // (1024 * 1024),
                                                              names=", ".join(skipped[:8])))
 
+    def remove_attachment(self, file: dict) -> None:
+        self.attachments = [f for f in self.attachments if f is not file]
+        self._update_files()
+
     def clear_attachments(self) -> None:
         self.attachments = []
-        self.strip.show_files([])
+        self._update_files()
 
     def dragEnterEvent(self, e) -> None:  # noqa: N802
-        if e.mimeData().hasUrls():
+        if e.mimeData().hasImage() or any(u.isLocalFile() for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e) -> None:  # noqa: N802
-        self.add_files([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.add_files(paths, preview=True)
+        elif e.mimeData().hasImage():
+            self.input.insertFromMimeData(e.mimeData())
+        e.acceptProposedAction()
 
     # sending ----------------------------------------------------------------------------------------------------
     def title(self) -> str:
@@ -559,7 +759,38 @@ class ChatPage(QWidget):
         self.view.add(entry)
         self.on_activity()
 
+    def _can_send(self, text: str) -> bool:
+        if self.h.turns is None:
+            QMessageBox.information(self, tr("app.name"), tr("chat.agent_missing"))
+            return False
+        if text.startswith("/"):
+            return True
+        if not model_connected(self.h):
+            if self.open_page is None:
+                QMessageBox.information(self, tr("app.name"), tr("chat.model_missing"))
+            elif confirm_box(self, tr("chat.model_missing"), tr("chat.connect_model")):
+                self.open_page("model")
+            return False
+        status = self.h.status
+        if status.phase == "ready":
+            return True
+        runtime = self.h.components.get("runtime")
+        if runtime is None:
+            QMessageBox.information(self, tr("app.name"), tr("chat.agent_missing"))
+        elif status.phase in ("stopped", "failed"):
+            message = tr("chat.agent_stopped") if status.phase == "stopped" else tr("chat.start_failed")
+            if status.phase == "failed" and status.detail:
+                message += "\n" + status.detail
+            if confirm_box(self, message, tr("tray.start")) and self.h.status.phase in ("stopped", "failed"):
+                self.bridge.run_async(runtime.start())
+        else:
+            key = "chat.preparing" if status.phase == "provisioning" else "chat." + status.phase
+            QMessageBox.information(self, tr("app.name"), tr(key))
+        return False
+
     def send(self) -> None:
+        if self.bar.voice_state:
+            return
         if self.busy:
             if self.h.turns:
                 self.bridge.run_async(self.h.turns.cancel(self.chat))
@@ -567,26 +798,28 @@ class ChatPage(QWidget):
         text = self.input.toPlainText().strip()
         if not text and not self.attachments:
             return
-        if text.lower() in ("/new", "/reset") and self.on_new is not None:
+        if not self.attachments and text.lower() in ("/new", "/reset") and self.on_new is not None:
             self.input.clear()
             self.on_new()
             return
         # chat commands (/help, /model …) work while the agent is off; anything else needs it ready
-        if self.h.turns is None or (self.h.status.phase != "ready" and not text.startswith("/")):
-            QMessageBox.information(self, tr("app.name"), tr("chat.not_ready"))
+        if not self._can_send(text):
             return
-        files = [{k: v for k, v in f.items() if k != "size"} for f in self.attachments]
-        self.attachments = []
-        self.strip.show_files([])
+        draft = self.attachments
+        files = [{k: v for k, v in f.items() if k != "size"} for f in draft]
+        self.clear_attachments()
         self.input.clear()
-        names = "\n".join(f"📎 {f['name']}" for f in files)
-        shown = "\n\n".join(x for x in (names, text) if x)
-        msg = {"role": "user", "text": shown, "at": time.time()}
+        msg = {"role": "user", "text": text, "at": time.time()}
+        if draft:
+            msg["attachments"] = draft
+            self._pending_media = msg
         self.messages.append(msg)
         self.view.add(msg)
         self.top.title.setText(self.title())
         self.view.scroll_to_bottom()
-        self.busy, self.live, self.progress = True, "", ""
+        self.busy, self.live, self.progress = True, "", tr("step.sending")
+        self._turn_message, self._steps = msg, []
+        self.view.show_activity(self._steps, self.progress)
         self.bar.set_busy(True)
         self.view.set_live("")
         self.show_header()
@@ -596,7 +829,7 @@ class ChatPage(QWidget):
 
     async def _consume(self, text: str, files: list[dict], over: asyncio.Event) -> None:
         try:
-            async for line in self.h.turns.message(self.chat, text, files=files or None):
+            async for line in self.h.turns.message(self.chat, text, files=files or None, desktop=True):
                 self.bridge.ui(lambda line=line: alive(self) and self._line(line))
         finally:
             over.set()
@@ -611,20 +844,41 @@ class ChatPage(QWidget):
         self.on_activity()
 
     def _reply(self, text: str) -> None:
+        was_streaming = self.view.live is not None
         self.view.set_live(None)
         msg = {"role": "assistant", "text": text, "at": time.time()}
         self.messages.append(msg)
-        self.view.add(msg)
+        self.view.add(msg, animate=not was_streaming)
         self.live = ""
         self.on_activity()
 
     def _line(self, line: dict) -> None:
-        if "delta" in line:
+        if "attachments" in line and self._pending_media is not None:
+            pending = self._pending_media
+            for file, saved in zip(pending["attachments"], line["attachments"], strict=True):
+                file.clear()
+                file.update(saved)
+            if line.get("at") is not None:
+                pending["at"] = line["at"]
+            self._pending_media = None
+            return
+        if line.get("queued"):
+            self._set_phase(tr("step.queue", n=line.get("position", 1)))
+        elif line.get("started"):
+            self._set_phase(tr("step.wait"))
+        elif "delta" in line:
             self.live += line["delta"]
+            self._set_phase(tr("step.reply"))
             self._render_timer.start()
         elif "progress" in line:
             p = line["progress"]
-            self.progress = f"{p.get('emoji', '')} {p.get('label') or p.get('text') or p.get('tool', '')}".strip()
+            update_steps(self._steps, p)
+            active = next((s for s in reversed(self._steps) if s.get("status") == "running"), None)
+            if p.get("type") == "status":
+                self.progress = step_title(p)
+            else:
+                self.progress = step_title(active) if active else tr("step.wait")
+            self.view.show_activity(self._steps, self.progress)
             self.show_header()
         elif "reply" in line:
             if line["reply"]:
@@ -632,13 +886,26 @@ class ChatPage(QWidget):
         elif "error" in line:
             self._reply(f"⚠️ {line['error']}")
         elif line.get("stopped"):
+            finish_steps(self._steps, True)
             self._reply((line.get("partial") or "") + "\n\n_(" + tr("chat.stopped") + ")_")
+
+    def _set_phase(self, phase):
+        if self.progress != phase:
+            self.progress = phase
+            self.view.show_activity(self._steps, phase)
+            self.show_header()
 
     def _flush_live(self) -> None:
         if self.busy and self.live:
             self.view.set_live(self.live)
 
     def _finished(self) -> None:
+        finish_steps(self._steps)
+        if self._turn_message is not None and self._steps:
+            self._turn_message["steps"] = self._steps
+        self.view.finish_activity(self._steps)
+        self._turn_message, self._steps = None, []
+        self._pending_media = None
         self.busy, self.live, self.progress = False, "", ""
         self.view.set_live(None)
         self.bar.set_busy(False)
@@ -646,11 +913,11 @@ class ChatPage(QWidget):
 
     def last_preview(self) -> tuple[str, float | None, bool]:
         if self.busy:
-            return tr("chat.typing"), time.time(), False
+            return self.progress or tr("step.wait"), time.time(), False
         if not self.messages:
             return tr("chat.empty.title"), None, False
         m = self.messages[-1]
-        return plain(str(m.get("text", ""))), m.get("at"), m.get("role") == "user"
+        return plain(message_preview(m)), m.get("at"), m.get("role") == "user"
 
 
 class AgentPage(QWidget):
@@ -673,9 +940,9 @@ class AgentPage(QWidget):
         ml.addWidget(self.docker)
         lay.addWidget(mode_box)
         opts, ol = card(tr("agent.options"))
-        self.internet = QCheckBox(tr("agent.internet"))
+        self.internet = Switch(tr("agent.internet"))
         self.internet.setChecked(cfg.internet)
-        self.auto = QCheckBox(tr("agent.auto_approve"))
+        self.auto = Switch(tr("agent.auto_approve"))
         self.auto.setChecked(cfg.autoApprove)
         ol.addWidget(self.internet)
         ol.addWidget(self.auto)
@@ -702,13 +969,13 @@ class AgentPage(QWidget):
         lay.addWidget(opts)
         lock_box, lol = card(tr("lockdown.title"))
         lol.addWidget(muted_label(tr("lockdown.hint")))
-        self.lockdown = QCheckBox(tr("lockdown.toggle"))
+        self.lockdown = Switch(tr("lockdown.toggle"))
         self.lockdown.toggled.connect(self._lockdown_toggled)
         lol.addWidget(self.lockdown)
         lay.addWidget(lock_box)
         bypass_box, byl = card(tr("bypass.title"))
         byl.addWidget(muted_label(tr("bypass.hint")))
-        self.bypass = QCheckBox(tr("bypass.toggle"))
+        self.bypass = Switch(tr("bypass.toggle"))
         self.bypass.toggled.connect(self._bypass_toggled)
         byl.addWidget(self.bypass)
         self.bypass_note = muted_label(tr("bypass.lockdown_note"))
@@ -970,85 +1237,44 @@ class AboutPage(QWidget):
 
 
 class ChatRowDelegate(QStyledItemDelegate):
-    """Paints a chat-list row: avatar, title, one-line preview, time (with checks), pin or badge."""
-
-    HEIGHT, AVATAR = 64, 48
+    """Compact recent conversations. The full preview is available on hover."""
 
     def sizeHint(self, _option: QStyleOptionViewItem, _index: QModelIndex) -> QSize:  # noqa: N802
-        return QSize(200, self.HEIGHT)
+        return QSize(160, 37)
 
     def paint(self, p: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         c = theme.current()
-        d: dict = index.data(ROW) or {}
-        r = QRectF(option.rect)
+        data = index.data(ROW) or {}
+        r = QRectF(option.rect).adjusted(0, 1, 0, -1)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        bg = QRectF(r.left() + 6, r.top() + 1, r.width() - 12, r.height() - 2)
         if selected or hover:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(c.selected if selected else c.hover))
-            p.drawRoundedRect(bg, 10, 10)
-        a = self.AVATAR
-        av = QRectF(r.left() + 14, r.top() + (r.height() - a) / 2, a, a)
-        theme.paint_avatar(p, av, d.get("color", "blue"), d.get("glyph", ""), d.get("letter", ""))
-        if d.get("online"):
-            dot = QRectF(av.right() - 13, av.bottom() - 13, 14, 14)
+            p.setBrush(QColor(c.hover if not selected else ("#2c3642" if c.night else c.accent_soft)))
+            p.drawRoundedRect(r, 8, 8)
+        center = r.center().y()
+        icons.paint(p, data.get("glyph") or "chat", c.text if selected else c.muted, QRectF(r.left() + 11, center - 9, 18, 18))
+        right = r.right() - 11
+        if badge := data.get("badge"):
+            p.setFont(theme.font(8.5, QFont.Weight.DemiBold))
+            width = max(18, p.fontMetrics().horizontalAdvance(badge) + 10)
+            badge_rect = QRectF(right - width, center - 9, width, 18)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(c.selected if selected else (c.window if not hover else c.hover)))
-            p.drawEllipse(dot)
-            p.setBrush(QColor("#ffffff" if selected else "#0ac630"))
-            p.drawEllipse(dot.adjusted(2.5, 2.5, -2.5, -2.5))
-        x = av.right() + 12
-        right = r.right() - 16
-        title_color = QColor(c.selected_text if selected else c.text)
-        sub_color = QColor(c.selected_muted if selected else c.muted)
-        # time + checks
-        tf = theme.font(8.5)
-        p.setFont(tf)
-        fm = QFontMetrics(tf)
-        when = d.get("time", "")
-        tw = fm.horizontalAdvance(when) if when else 0
-        if when:
-            p.setPen(sub_color)
-            p.drawText(QRectF(right - tw, r.top() + 12, tw + 1, 18), Qt.AlignmentFlag.AlignRight, when)
-        if d.get("checks"):
-            icons.paint(p, "checks", c.selected_text if selected else c.ok, QRectF(right - tw - 22, r.top() + 12, 18, 18))
-            tw += 22
-        # title
-        f = theme.font(10.5, QFont.Weight.DemiBold)
-        p.setFont(f)
-        p.setPen(title_color)
-        fmt = QFontMetrics(f)
-        title = fmt.elidedText(d.get("title", ""), Qt.TextElideMode.ElideRight, int(right - x - tw - 8))
-        p.drawText(QRectF(x, r.top() + 9, right - x - tw - 6, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
-        # badge / pin
-        badge = d.get("badge", "")
-        bw = 0
-        if badge:
-            bf = theme.font(8.5, QFont.Weight.DemiBold)
-            p.setFont(bf)
-            bw = max(22, QFontMetrics(bf).horizontalAdvance(badge) + 14)
-            br = QRectF(right - bw, r.top() + 35, bw, 22)
-            p.setPen(Qt.PenStyle.NoPen)
-            fill = c.danger if d.get("alert") else c.badge
-            p.setBrush(QColor("#ffffff" if selected else fill))
-            p.drawRoundedRect(br, 11, 11)
-            p.setPen(QColor(c.selected if selected else "#ffffff"))
-            p.drawText(br, Qt.AlignmentFlag.AlignCenter, badge)
-        elif d.get("pinned"):
-            bw = 20
-            icons.paint(p, "pin", c.selected_muted if selected else c.muted, QRectF(right - 18, r.top() + 37, 18, 18))
-        # preview
-        sf = theme.font(9.5)
-        p.setFont(sf)
-        p.setPen(sub_color)
-        prev = QFontMetrics(sf).elidedText(d.get("subtitle", ""), Qt.TextElideMode.ElideRight,
-                                           int(right - x - bw - 8))
-        p.drawText(QRectF(x, r.top() + 34, right - x - bw - 6, 22),
-                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, prev)
+            p.setBrush(QColor(c.danger if data.get("alert") else c.badge))
+            p.drawRoundedRect(badge_rect, 9, 9)
+            p.setPen(QColor(c.page if c.night and data.get("alert") else "#ffffff"))
+            p.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge)
+            right -= width + 6
+        elif data.get("pinned"):
+            icons.paint(p, "pin", c.muted, QRectF(right - 13, center - 6.5, 13, 13))
+            right -= 19
+        p.setFont(theme.font(10.5, QFont.Weight.DemiBold if selected else QFont.Weight.Normal))
+        p.setPen(QColor(c.text))
+        text_rect = QRectF(r.left() + 39, r.top(), max(0, right - r.left() - 39), r.height())
+        title = p.fontMetrics().elidedText(data.get("title", ""), Qt.TextElideMode.ElideRight, int(text_rect.width()))
+        p.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, title)
         p.restore()
 
 
@@ -1074,20 +1300,70 @@ class SidePanel(QFrame):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         top = QHBoxLayout()
-        top.setContentsMargins(8, 8, 12, 6)
-        top.setSpacing(6)
-        self.menu_btn = tool_button("menu", tr("menu.title"), 24, 42)
+        top.setContentsMargins(10, 5, 10, 3)
+        top.setSpacing(4)
+        self.menu_btn = tool_button("menu", tr("menu.title"), 18, 36)
         top.addWidget(self.menu_btn)
-        self.search = QLineEdit()
-        self.search.setObjectName("Search")
-        self.search.setPlaceholderText(tr("search.placeholder"))
-        self.search.setClearButtonEnabled(True)
-        self.search_action = self.search.addAction(icons.icon("search", theme.current().muted, 18),
-                                                   QLineEdit.ActionPosition.LeadingPosition)
-        top.addWidget(self.search, 1)
+        self.title = QLabel(tr("sidebar.assistant"))
+        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title.setObjectName("SidebarTitle")
+        top.addWidget(self.title, 1)
+        self.compose_btn = tool_button("compose", tr("workspace.compose"), 20, 36)
+        top.addWidget(self.compose_btn)
         lay.addLayout(top)
+        self.search = SidebarSearch()
+        search_row = QHBoxLayout()
+        search_row.setContentsMargins(16, 6, 16, 8)
+        search_row.addWidget(self.search)
+        lay.addLayout(search_row)
+        scroll = QScrollArea()
+        scroll.setObjectName("SidebarScroll")
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        contents = QWidget()
+        sections = QVBoxLayout(contents)
+        sections.setContentsMargins(0, 0, 0, 0)
+        sections.setSpacing(3)
+        scroll.setWidget(contents)
+        lay.addWidget(scroll, 1)
+        self.shortcuts_bar = QFrame()
+        self.shortcuts_bar.setObjectName("SidebarSections")
+        shortcuts = QVBoxLayout(self.shortcuts_bar)
+        shortcuts.setContentsMargins(12, 10, 12, 4)
+        shortcuts.setSpacing(2)
+        self.new_row = QPushButton(tr("btn.new_chat"))
+        self.new_row.setObjectName("SidebarShortcut")
+        shortcuts.addWidget(self.new_row)
+        self.shortcuts: dict[str, QPushButton] = {}
+        for key, label in (("schedules", "nav.tasks"), ("activity", "page.activity")):
+            button = QPushButton(tr(label))
+            button.setObjectName("SidebarShortcut")
+            button.setIconSize(QSize(17, 17))
+            self.shortcuts[key] = button
+            shortcuts.addWidget(button)
+        shortcuts.addSpacing(9)
+        divider = QFrame()
+        divider.setObjectName("SidebarDivider")
+        divider.setFixedHeight(1)
+        shortcuts.addWidget(divider)
+        sections.addWidget(self.shortcuts_bar)
+        self.projects = LibrarySection("projects")
+        sections.addWidget(self.projects)
+        self.chats_button = SectionToggle(tr("sidebar.recents"))
+        recents = QHBoxLayout()
+        recents.setContentsMargins(12, 0, 12, 0)
+        recents.addWidget(self.chats_button, 0, Qt.AlignmentFlag.AlignLeft)
+        recents.addStretch()
+        sections.addLayout(recents)
         self.list = ChatList()
-        lay.addWidget(self.list, 1)
+        self.recents_body = SectionBody()
+        self.recents_body.content.setContentsMargins(12, 0, 12, 0)
+        self.recents_body.content.addWidget(self.list)
+        sections.addWidget(self.recents_body)
+        self.agents = LibrarySection("agents")
+        sections.addWidget(self.agents)
+        sections.addStretch()
         from .update_ui import UpdateButton
 
         self.update_btn = UpdateButton()             # "Update Dictator to x.y.z", as Telegram Desktop shows it
@@ -1095,11 +1371,46 @@ class SidePanel(QFrame):
         bottom.setContentsMargins(12, 8, 12, 12)
         bottom.addWidget(self.update_btn)
         lay.addLayout(bottom)
+        dock = QFrame()
+        dock.setObjectName("Dock")
+        tabs = QHBoxLayout(dock)
+        tabs.setContentsMargins(4, 4, 4, 4)
+        tabs.setSpacing(3)
+        self.tabs: dict[str, QToolButton] = {}
+        for key, glyph, title in (("chat", "chat", "nav.chats"), ("telegram", "plane", "nav.accounts"),
+                                  ("settings", "settings", "page.settings")):
+            button = QToolButton()
+            button.setObjectName("DockTab")
+            button.setProperty("glyph", glyph)
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setToolTip(tr(title))
+            button.setIconSize(QSize(23, 23))
+            button.setText(tr(title))
+            button.setAccessibleName(tr(title))
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.setFixedHeight(40)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            self.tabs[key] = button
+            tabs.addWidget(button, 1)
+        self.indicator = DockIndicator(dock)
+        dock_row = QHBoxLayout()
+        dock_row.setContentsMargins(20, 0, 20, 16)
+        dock_row.addWidget(dock)
+        lay.addLayout(dock_row)
+        self._icons()
         theme.on_change(self, lambda _c: self._icons())
 
     def _icons(self) -> None:
         recolor(self.menu_btn)
-        self.search_action.setIcon(icons.icon("search", theme.current().muted, 18))
+        recolor(self.compose_btn, theme.current().accent)
+        self.new_row.setIcon(icons.icon("compose", theme.current().accent, 17))
+        for button in self.tabs.values():
+            recolor(button, theme.current().accent if button.isChecked() else theme.current().muted)
+        for key, button in self.shortcuts.items():
+            button.setIcon(icons.icon(PAGE_LOOK[key][1], theme.current().accent, 16))
+        self.search.update()
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -1120,7 +1431,7 @@ class DrawerRow(QPushButton):
         c = theme.current()
         self.setIcon(icons.icon(self.glyph, c.muted, 22))
         self.setStyleSheet(f"QPushButton {{ text-align: left; color: {c.text}; font-weight: 600; padding: 8px 20px; "
-                           f"border: none; border-radius: 0; }} QPushButton:hover {{ background: {c.hover}; }}"
+                           f"border: none; border-radius: 10px; }} QPushButton:hover {{ background: {c.hover}; }}"
                            f"QPushButton[focusVisible=\"true\"] {{ background: {c.hover}; border: none; "
                            f"border-left: 3px solid {c.accent}; padding-left: 17px; }}")
 
@@ -1161,11 +1472,12 @@ class Drawer(QWidget):
         sep.setObjectName("Sep")
         self.lay.addWidget(sep)
         self.lay.addSpacing(6)
-        self._anim = QVariantAnimation(self)
-        self._anim.valueChanged.connect(self._step)
+        self._anim = QVariantAnimation(self, startValue=0.0, endValue=1.0)
+        self._anim.valueChanged.connect(self._advance_slide)
         self._anim.finished.connect(self._settled)
         self._shade = 0.0                                  # 0 = closed, 1 = open: panel offset and backdrop alpha
         self.closing = False
+        self.exposure = None
         theme.on_change(self, lambda _c: self._restyle())
         self._restyle()
 
@@ -1182,26 +1494,35 @@ class Drawer(QWidget):
         foot.setContentsMargins(20, 0, 20, 0)
         self.lay.addWidget(foot)
 
+    def _advance_slide(self, t):
+        position, speed = spring(t)
+        if self.exposure is not None:
+            self.exposure.advance(speed * abs(self._distance))
+        self._step(self._origin + self._distance * position)
+
     def _step(self, value) -> None:
         self._shade = float(value)
         self.panel.move(round(-self.WIDTH * (1.0 - self._shade)), 0)
         self.update()
 
     def _settled(self) -> None:
+        self.panel.setGraphicsEffect(None)
+        self.exposure = None
         if self.closing:
             self.closing = False
             self.hide()
 
-    def _slide(self, to: float, ms: int, curve: QEasingCurve.Type) -> None:
+    def _slide(self, to: float, ms: int) -> None:
         self._anim.stop()
         if theme.reduced_motion():
             self._step(to)
             self._settled()
             return
-        self._anim.setDuration(ms)
-        self._anim.setEasingCurve(curve)
-        self._anim.setStartValue(self._shade)
-        self._anim.setEndValue(to)
+        if self.exposure is None:
+            self.exposure = SlideExposure(self.panel)
+            self.panel.setGraphicsEffect(self.exposure)
+        self._origin, self._distance = self._shade, to - self._shade
+        self._anim.setDuration(max(75, round(ms * abs(self._distance))))
         self._anim.start()
 
     def open(self) -> None:
@@ -1212,7 +1533,7 @@ class Drawer(QWidget):
         self.panel.setFixedHeight(self.height())
         self.show()
         self.raise_()
-        self._slide(1.0, self.OPEN_MS, QEasingCurve.Type.OutCubic)
+        self._slide(1.0, self.OPEN_MS)
         self.setFocus(Qt.FocusReason.PopupFocusReason)
 
     def close_drawer(self) -> None:
@@ -1221,7 +1542,7 @@ class Drawer(QWidget):
         self.closing = True
         if self.trigger is not None and self.trigger.isVisible():
             self.trigger.setFocus(Qt.FocusReason.PopupFocusReason)
-        self._slide(0.0, self.CLOSE_MS, QEasingCurve.Type.InCubic)
+        self._slide(0.0, self.CLOSE_MS)
 
     def _focusable(self) -> list[QWidget]:
         return [w for w in self.panel.findChildren(QWidget)
@@ -1269,7 +1590,7 @@ class ToggleRow(QWidget):
         lbl = QLabel(text)
         lbl.setStyleSheet("font-weight: 600;")
         lay.addWidget(lbl, 1)
-        self.box = QCheckBox()
+        self.box = Switch()
         self.box.setChecked(checked)
         self.box.toggled.connect(on_toggle)
         lay.addWidget(self.box)
@@ -1325,7 +1646,10 @@ class MainWindow(QMainWindow):
         split.setStretchFactor(1, 1)
         split.setSizes([350, 830])
         split.splitterMoved.connect(lambda pos, _i: setattr(self, "side_width", pos))
-        root.addWidget(split)
+        from .monitor_panel import ConversationStage, MonitorPanel
+
+        stage = ConversationStage(split)
+        root.addWidget(stage)
         self.setCentralWidget(central)
         self.last_journal = ("", 0.0)
         self.keys: list[str] = []                     # one per chat-list row: the pinned pages, then "chat:<id>"
@@ -1344,6 +1668,7 @@ class MainWindow(QMainWindow):
         ]
         for key, title, widget in pinned:
             item = QListWidgetItem(title, self.nav)
+            item.setHidden(True)  # visible as a full search result when the user filters the list
             color, glyph = PAGE_LOOK[key]
             item.setData(ROW, {"title": title, "color": color, "glyph": glyph, "letter": "", "pinned": True})
             shell = SettingsShell(key, title, widget)
@@ -1368,10 +1693,36 @@ class MainWindow(QMainWindow):
         ]
         self.settings = SettingsArea(self, h, bridge, sections)
         self.stack.addWidget(self.settings)
+        pane_slide = PageSlide(self.stack)
+        self.pane_motion = StackMotion(self.stack, pane_slide, lambda page: int(page is self.settings))
+        self.settings_motion = StackMotion(self.settings, pane_slide)
+        self.projects = h.chat_projects
+        self.agent_hub = h.components.get("automation")
+        self.side.projects.create.connect(self.new_project)
+        self.side.projects.open_chat.connect(self.open_library_chat)
+        self.side.projects.project_chat.connect(self.new_project_chat)
+        self.side.projects.move_chat.connect(self._project_menu)
+        self.side.agents.create.connect(self.new_agent)
+        self.side.agents.open_chat.connect(self.open_library_chat)
+        self._last_chat = LOCAL_CHAT
+        self.side.compose_btn.clicked.connect(self.compose_menu)
+        self.side.new_row.clicked.connect(self.new_chat)
+        self.side.chats_button.toggled.connect(self._show_recents)
+        self.side.tabs["chat"].clicked.connect(self._return_to_chat)
+        self.side.tabs["telegram"].clicked.connect(lambda: self._open_dock_settings("telegram"))
+        self.side.tabs["settings"].clicked.connect(lambda: self._open_dock_settings(None))
+        for key, button in self.side.shortcuts.items():
+            button.clicked.connect(lambda _checked=False, k=key: self.show_page(k))
+        self.stack.currentChanged.connect(self._sync_dock)
+        self.settings.currentChanged.connect(self._sync_dock)
         self.side.update_btn.clicked.connect(self.open_update)
         self._mtimes = self._scan_chats()
         for chat in reversed(self._saved_chats() or [LOCAL_CHAT]):
             self._insert_chat(chat)
+        for chats in self.projects.folders.values():
+            for chat in chats:
+                if chat not in self.holders:
+                    self._insert_chat(chat)
         if any("chat:" + c not in self.keys for c in self.pins):   # a pinned chat's history is gone
             self.pins = [c for c in self.pins if "chat:" + c in self.keys]
             self._save_pins()
@@ -1380,6 +1731,7 @@ class MainWindow(QMainWindow):
         self.nav.currentRowChanged.connect(self._row_changed)
         self.side.search.textChanged.connect(self._filter)
         self.side.menu_btn.clicked.connect(self.open_drawer)
+        self.monitor_panel = MonitorPanel(h, central, self.side, stage)
         self.drawer = Drawer(central)
         self.drawer.trigger = self.side.menu_btn
         self._build_drawer()
@@ -1437,8 +1789,15 @@ class MainWindow(QMainWindow):
         page = self.pages.get(chat)
         if page is None:
             page = ChatPage(self.h, self.bridge, chat, on_activity=lambda c=chat: self._chat_activity(c),
-                            on_new=self.new_chat, on_delete=lambda c=chat: self.delete_chat(c),
-                            on_pin=lambda c=chat: self.toggle_pin(c), is_pinned=lambda c=chat: c in self.pins)
+                            on_new=lambda: self.new_chat_from(chat), on_delete=lambda c=chat: self.delete_chat(c),
+                            on_pin=lambda c=chat: self.toggle_pin(c), is_pinned=lambda c=chat: c in self.pins,
+                            open_page=self.show_page, open_monitors=self.monitor_panel.toggle)
+            if chat_source(chat) == "desktop":
+                def fill_project_menu():
+                    page.move_menu.clear()
+                    self._move_menu(chat, page.move_menu)
+                page.move_menu.aboutToShow.connect(fill_project_menu)
+                page.move_menu.menuAction().setVisible(True)
             self.pages[chat] = page
             self.holders[chat].layout().addWidget(page)
         return page
@@ -1511,17 +1870,113 @@ class MainWindow(QMainWindow):
         self._sync_chats()
         if self.isVisible() and not self.isMinimized():  # in the tray nothing shows; showEvent catches up
             self.refresh_rows()
+            self.monitor_panel.check_dashboard_edit()
+
+    def compose_menu(self):
+        button = self.side.compose_btn
+        menu = QMenu(button)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        color = theme.current().accent
+        for glyph, key, callback in (("compose", "btn.new_chat", self.new_chat),
+                                     ("folder_add", "workspace.new_project", self.new_project),
+                                     ("person_add", "workspace.new_agent", self.new_agent)):
+            menu.addAction(icons.icon(glyph, color, 17), tr(key), callback)
+        menu.popup(button.mapToGlobal(QPoint(0, button.height() + 3)))
 
     def new_chat(self) -> None:
         """Open a fresh desktop chat at the top; an untouched empty one is reused instead of piling up."""
         for chat in self.chat_ids():
             page = self.pages.get(chat)
-            if chat_source(chat) == "desktop" and not self._messages(chat) and not (page and page.busy):
+            if (chat_source(chat) == "desktop" and self.projects.owner(chat) is None and not self._messages(chat)
+                    and not (page and (page.busy or page.input.toPlainText() or page.attachments))):
                 self.show_page("chat:" + chat)
                 return
         chat = f"local-{int(time.time() * 1000)}"
         self._insert_chat(chat)
         self.show_page("chat:" + chat)
+
+    def new_chat_from(self, chat: str) -> None:
+        project = self.projects.owner(chat)
+        if project is None:
+            self.new_chat()
+        else:
+            self.new_project_chat(project)
+
+    def open_library_chat(self, chat: str) -> None:
+        if chat not in self.holders:
+            self._insert_chat(chat)
+        self.show_page("chat:" + chat)
+
+    def new_project(self, chat=None):
+        name = ask_text(self, tr("workspace.new_project"), tr("workspace.name"),
+                        ok=tr("workspace.create"), hint=tr("workspace.project_hint"))
+        if not name or not name.strip():
+            return
+        try:
+            name = self.projects.add(name)
+            self.side.projects.head.setChecked(True)
+            if chat:
+                self.move_chat(chat, name)
+            elif members := self.projects.folders[name]:
+                self.open_library_chat(members[0])
+            else:
+                self.new_project_chat(name)
+        except OSError as exc:
+            QMessageBox.warning(self, tr("workspace.projects"), str(exc))
+
+    def new_project_chat(self, project):
+        from uuid import uuid4
+
+        chat = "local-" + uuid4().hex[:20]
+        self.projects.move(chat, project)
+        self.open_library_chat(chat)
+
+    def new_agent(self):
+        if self.agent_hub is None:
+            QMessageBox.information(self, tr("workspace.agents"), tr("chat.agent_missing"))
+            return
+        dialog = AgentEditor(self)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.create_agent(dialog.name.text(), dialog.instructions.toPlainText())
+        finally:
+            dialog.deleteLater()
+
+    def create_agent(self, name, instructions):
+        from ..automation.common import AutomationError
+
+        try:
+            agent = self.agent_hub.agents.create(name, instructions)
+        except (AutomationError, OSError) as exc:
+            QMessageBox.warning(self, tr("workspace.new_agent"), str(exc))
+            return
+        self.side.agents.head.setChecked(True)
+        self.open_library_chat(agent.chat_key)
+
+    def _move_menu(self, chat, menu):
+        current = self.projects.owner(chat)
+        for name in self.projects.folders:
+            action = menu.addAction(name.replace("&", "&&"))
+            action.setCheckable(True)
+            action.setChecked(name == current)
+            action.triggered.connect(lambda _=False, target=name: self.move_chat(chat, target))
+        if current:
+            menu.addAction(tr("workspace.unfile"), lambda: self.move_chat(chat, None))
+        if self.projects.folders:
+            menu.addSeparator()
+        menu.addAction(tr("workspace.new_project"), lambda: self.new_project(chat))
+
+    def move_chat(self, chat, name):
+        self.projects.move(chat, name)
+        if chat in self.pages:
+            self.pages[chat].show_header()
+        self.refresh_rows()
+
+    def _project_menu(self, chat, pos):
+        menu = QMenu(self)
+        self._move_menu(chat, menu)
+        menu.exec(pos)
+        menu.deleteLater()
 
     def delete_chat(self, chat: str, ask: bool = True) -> None:
         if ask and not confirm_box(self, tr("chat.delete.confirm"), tr("chat.delete"), danger=True):
@@ -1552,6 +2007,7 @@ class MainWindow(QMainWindow):
         holder.deleteLater()
         if page is not None:
             page.deleteLater()
+        self.projects.move(chat, None)
         self.unread.pop(chat, None)
         self._saved.pop(chat, None)
         if chat in self.pins:
@@ -1687,7 +2143,7 @@ class MainWindow(QMainWindow):
     async def _deliver(self, message) -> bool:
         """harness.deliverers: messages for desktop chats (scheduled jobs, tasks) land in that chat."""
         chat = getattr(message, "chat", "") or ""
-        if not chat.startswith("local-") or not alive(self):
+        if chat_source(chat) not in ("desktop", "agent") or not alive(self):
             return False
         text = message.text or ""
         if message.file:
@@ -1728,6 +2184,8 @@ class MainWindow(QMainWindow):
         menu.addAction(icons.icon("edit", c.muted, 20), tr("btn.new_chat"), self.new_chat)
         menu.addAction(icons.icon("unpin" if pinned else "pin", c.muted, 20),
                        tr("chat.unpin" if pinned else "chat.pin"), lambda: self.pin_chat(chat, not pinned))
+        if chat_source(chat) == "desktop":
+            self._move_menu(chat, menu.addMenu(tr("workspace.move")))
         menu.addAction(icons.icon("trash", c.danger, 20), tr("chat.delete"), lambda: self.delete_chat(chat))
         menu.exec(self.nav.viewport().mapToGlobal(pos))
 
@@ -1802,12 +2260,35 @@ class MainWindow(QMainWindow):
         self.bridge.run_async(rt.stop() if self.h.status.phase in RUNNING else rt.start())
 
     # list -----------------------------------------------------------------------------------------------------------
+    def _return_to_chat(self) -> None:
+        chat = self._last_chat if "chat:" + self._last_chat in self.keys else self._newest_chat()
+        self.show_page("chat:" + chat)
+
+    def _open_dock_settings(self, section: str | None) -> None:
+        # Accounts is to the left of Settings in the dock, including when both share this pane.
+        self.settings_motion.direction = section is None
+        try:
+            self.open_settings(section)
+        finally:
+            self.settings_motion.direction = None
+
+    def _sync_dock(self) -> None:
+        key = "chat"
+        if self.stack.currentWidget() is self.settings:
+            key = "telegram" if self.settings.current_key() == "telegram" else "settings"
+        self.side.tabs[key].setChecked(True)
+        self.side.indicator.select(self.side.tabs[key])
+        for section, button in self.side.shortcuts.items():
+            theme.mark(button, active=self.stack.currentWidget() is self.shells[section])
+        self.side._icons()
+
     def _row_changed(self, row: int) -> None:
         if row < 0 or row >= len(self.keys):
             return
         key = self.keys[row]
         if key.startswith("chat:"):
             chat = key[5:]
+            self._last_chat = chat
             page = self._page(chat)
             self.unread.pop(chat, None)
             self.stack.setCurrentWidget(self.holders[chat])
@@ -1816,12 +2297,35 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.shells[key])
         self.refresh_rows()
 
+    def _show_recents(self, show: bool) -> None:
+        self.side.chats_button.show_expanded(show)
+        self._filter(self.side.search.text())
+
     def _filter(self, text: str) -> None:
-        q = text.strip().lower()
-        for i in range(self.nav.count()):
+        q = text.strip().casefold()
+        self.side.shortcuts_bar.setVisible(not q)
+        self.side.chats_button.setVisible(not q)
+        row = self.nav.currentRow()
+        selected = self.keys[row][5:] if 0 <= row < len(self.keys) and self.keys[row].startswith("chat:") else ""
+        projects = [(None, name, [(cid, chat_name(cid, self._messages(cid))) for cid in chats])
+                    for name, chats in self.projects.folders.items()]
+        agents = [(a.chat_key, a.name, []) for a in self.agent_hub.agents.visible()] if self.agent_hub else []
+        self.side.projects.render(projects, selected, q)
+        self.side.agents.render(agents, selected, q)
+        grouped = {cid for _, _, chats in projects for cid, _ in chats} | {key for key, _, _ in agents}
+        visible = 0
+        for i, key in enumerate(self.keys):
             d = self.nav.item(i).data(ROW) or {}
-            hay = f"{d.get('title', '')} {d.get('subtitle', '')}".lower()
-            self.nav.setRowHidden(i, bool(q) and q not in hay)
+            hay = f"{d.get('title', '')} {d.get('subtitle', '')}".casefold()
+            match = key[5:] not in grouped if key.startswith("chat:") else bool(q)
+            if q:
+                match = match and q in hay
+            self.nav.setRowHidden(i, not match)
+            visible += int(match)
+        self.side.chats_button.setText(f"{tr('sidebar.recents')}   {visible}")
+        height = min(8, visible) * 37 + 2 if visible else 0
+        self.nav.setFixedHeight(height)
+        self.side.recents_body.reveal(height if self.side.chats_button.isChecked() or q else 0)
 
     def _journal(self, line: str) -> None:
         self.last_journal = (line, time.time())
@@ -1840,8 +2344,13 @@ class MainWindow(QMainWindow):
         put("model", lambda: (f"{cfg.provider} · {cfg.model}" if cfg.providerConfigured else tr("sub.model.none"),
                               not (cfg.providerConfigured or self._slow("key", lambda: has_model_key(h)))))
         put("agent", lambda: (f"{tr('phase.' + st.phase)} · {cfg.runMode}", st.phase == "failed"))
-        put("telegram", lambda: (tr("tg.state.ready") if h.telegram and h.telegram.connected
-                                 else tr("tg.state.signed_out"), False))
+        def telegram() -> tuple[str, bool]:
+            group = h.components.get("telegram_accounts")
+            count = (sum(account.connected for account in group.members) if group is not None
+                     else int(bool(h.telegram and h.telegram.connected)))
+            return (tr("tg.connected_count", n=count) if count else tr("tg.state.signed_out")), False
+
+        put("telegram", telegram)
 
         def bot() -> tuple[str, bool]:
             b = h.components.get("bot")
@@ -1899,10 +2408,11 @@ class MainWindow(QMainWindow):
                     text, at, mine = page.last_preview()
                 elif msgs:
                     m = msgs[-1]
-                    text, at, mine = plain(str(m.get("text", ""))), m.get("at"), m.get("role") == "user"
+                    text, at, mine = plain(message_preview(m)), m.get("at"), m.get("role") == "user"
                 else:
                     text, at, mine = tr("chat.empty.title"), None, False
-                title = chat_name(chat, msgs)
+                specialist = self.agent_hub.agents.for_session(chat) if self.agent_hub and chat_source(chat) == "agent" else None
+                title = specialist.name if specialist else chat_name(chat, msgs)
                 glyph = chat_glyph(chat)
                 n = self.unread.get(chat, 0)
                 letter = "" if glyph else (title[:1].upper() if msgs else "D")
@@ -1912,21 +2422,27 @@ class MainWindow(QMainWindow):
                 if page is not None:
                     if page.top.title.full_text() != title:
                         page.top.title.setText(title)
-                    page.top.avatar.set_look(d.get("color", "blue"), letter, glyph)
+                    if page.source != "desktop":
+                        page.top.avatar.set_look(d.get("color", "blue"), letter, glyph)
             else:
                 text, alert = subs.get(key, ("", False))
                 when = ""
                 if key == "activity" and self.last_journal[1]:
                     when = _when(self.last_journal[1])
                 d.update(subtitle=text, time=when, badge="!" if alert else "", alert=alert, pinned=True)
+                shortcut = self.side.shortcuts[key]
+                shortcut.setToolTip(text)
+                if bool(shortcut.property("alert")) != bool(alert):
+                    theme.mark(shortcut, alert=bool(alert))
                 shell = self.shells.get(key)
                 if shell is not None:
                     shell.top.set_subtitle(text)
             if d != old:                                  # an unchanged row needs no repaint (this runs every 3 s)
                 item.setData(ROW, d)
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, d["title"])
+                item.setToolTip("\n".join(x for x in (d["title"], d.get("subtitle"), d.get("time")) if x))
         self.settings.refresh(subs)
-        if self.side.search.text():
-            self._filter(self.side.search.text())
+        self._filter(self.side.search.text())
 
     # window ---------------------------------------------------------------------------------------------------------
     def show_update(self, status: dict) -> None:
@@ -1991,10 +2507,11 @@ class MainWindow(QMainWindow):
     PAGE_ROOM = 500        # the chat list gives way (down to its minimum) before the page gets narrower than this
 
     def _fit_side(self) -> None:
-        if not alive(self) or not self.split.isVisible():
+        if not alive(self) or not self.split.isVisible() or self.side.isHidden():
             return
         total = self.split.width() - self.split.handleWidth()
-        want = max(self.side.minimumWidth(), min(self.side_width, total - self.PAGE_ROOM))
+        base = self.centralWidget().width() - self.split.handleWidth()
+        want = max(self.side.minimumWidth(), min(self.side_width, base - self.PAGE_ROOM))
         if total > 0 and self.split.sizes()[0] != want:
             self.split.setSizes([want, total - want])
 
@@ -2003,6 +2520,8 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "drawer"):
             return
         QTimer.singleShot(0, self._fit_side)          # after the layout has given the splitter its new width
+        if self.monitor_panel.isVisible():
+            self.monitor_panel.align()
         if self.drawer.isVisible():
             self.drawer.setGeometry(self.centralWidget().rect())
             self.drawer.panel.setFixedHeight(self.drawer.height())
@@ -2061,9 +2580,23 @@ def appended(old: list[dict], new: list[dict]) -> list[dict] | None:
 def confirm_box(parent: QWidget, text: str, action: str, danger: bool = False) -> bool:
     """A question with a verb on the button ("Remove", "Sign out") and Cancel — translated, unlike Qt's Yes/No.
     For a destructive action Enter picks Cancel; Esc always cancels."""
+    host = sheet_host(parent)
+    if host is not None:
+        sheet = Sheet(host, action)
+        sheet.body.addWidget(sheet_label(text))
+        cancel = sheet.button(tr("btn.cancel"), sheet.reject)
+        yes = sheet.button(action, sheet.accept, primary=not danger, danger=danger)
+        sheet.initial_focus = cancel if danger else yes
+        sheet.return_action = sheet.initial_focus.click
+        accepted = bool(sheet.exec())
+        sheet.deleteLater()
+        return accepted
     box = QMessageBox(parent)
     box.setWindowTitle(tr("app.name"))
-    box.setIcon(QMessageBox.Icon.Warning if danger else QMessageBox.Icon.Question)
+    box.setOption(QMessageBox.Option.DontUseNativeDialog)
+    box.setIconPixmap(icons.pixmap("info", theme.current().danger if danger else theme.current().accent,
+                                  30, parent.devicePixelRatioF() if parent is not None else 1.0))
+    box.setTextFormat(Qt.TextFormat.PlainText)
     box.setText(text)
     yes = box.addButton(action, QMessageBox.ButtonRole.AcceptRole)
     cancel = box.addButton(tr("btn.cancel"), QMessageBox.ButtonRole.RejectRole)
@@ -2081,8 +2614,10 @@ def confirm_box(parent: QWidget, text: str, action: str, danger: bool = False) -
 
 
 def ask_text(parent: QWidget, title: str, label: str, text: str = "", password: bool = False,
-             ok: str | None = None) -> str | None:
-    """QInputDialog with translated buttons; None when cancelled."""
+             ok: str | None = None, hint: str = "") -> str | None:
+    host = sheet_host(parent)
+    if host is not None:
+        return text_sheet(host, title, label, text, password, ok or tr("btn.save"), tr("btn.cancel"), hint)
     dlg = QInputDialog(parent)
     dlg.setWindowTitle(title)
     dlg.setLabelText(label)

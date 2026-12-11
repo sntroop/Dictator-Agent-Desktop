@@ -269,10 +269,12 @@ def fetch_whisper(st: Status, name: str) -> None:
 def fetch_agent(st: Status) -> None:
     """Native mode: Hermes Agent (official installer, pinned commit). Docker mode: build both images when Docker
     Desktop is running; otherwise the app builds them on its first start."""
+    from ..app.i18n import set_language
     from ..app.wiring import build_harness
 
     async def run() -> None:
         harness = build_harness(headless=True)
+        set_language(harness.config.language)
         runtime = harness.components["runtime"]
 
         def on_status(s) -> None:
@@ -404,7 +406,7 @@ def uninstall(args: argparse.Namespace) -> int:
     """Undo what belongs to this user: the login item always; with --remove-data also the data folder, the
     embedded Postgres of deep memory, the native agent's files in ~/.harness and the Docker containers/images of the
     isolated mode."""
-    from ..core.paths import Paths, agent_home
+    from ..core.paths import Paths
 
     if sys.platform == "win32":
         from ..winctl import login
@@ -418,16 +420,15 @@ def uninstall(args: argparse.Namespace) -> int:
         return 0
     home = Paths.default().home
     if shutil.which("docker"):
-        for argv in (["docker", "rm", "-f", "dictator-agent", "dictator-relay"], ["docker", "volume", "rm", "dictator-run"],
-                     ["docker", "image", "rm", "-f", "dictator-agent:latest", "dictator-agent:current",
-                      "dictator-relay:latest"]):
+        for argv in (["docker", "rm", "-f", "dictator-local-agent", "dictator-local-relay"], ["docker", "volume", "rm", "dictator-local-run"],
+                     ["docker", "image", "rm", "-f", "dictator-local-agent:latest", "dictator-local-agent:current",
+                      "dictator-local-relay:latest"]):
             subprocess.run(argv, capture_output=True, timeout=120, creationflags=NO_WINDOW, check=False)
     pg_name = "dictator-memory-" + hashlib.sha1(str((home / "hindsight").resolve()).lower().encode()).hexdigest()[:8]
     for folder in (home, Path.home() / ".pg0" / "instances" / pg_name):
         if folder.exists():
             remove_tree(folder)
             print(f"removed {folder}" if not folder.exists() else f"partly removed {folder}", flush=True)
-    remove_agent_files(agent_home() / ".harness")
     return 0
 
 

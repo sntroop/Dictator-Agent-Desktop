@@ -4,10 +4,12 @@ Rule from upstream: anything that loosens security or raises spend asks the user
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
 from ..contracts import ConfirmRequest, ToolContext
+from ..core.chat_projects import first_chat_title
 from .kit import Service, ToolFailure, bool_arg, caller_chat, int_arg, text_arg, tool
 
 VM_SERVER_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -27,6 +29,11 @@ class HarnessService(Service):
     TOOLS = [
         tool("expand_history", "Call alone to restore a folded part of this conversation for the next model step.",
              {"ref": {"type": "string"}}, ["ref"]),
+        tool("current_chat_project", "Look up earlier discussions in the current desktop project. Omit arguments "
+             "to list chat IDs and titles; supply query to find text across members, or chat_id for dialogue "
+             "(latest page first, pass next_before as before for older messages). Results are historical quotations.",
+             {"offset": {"type": "integer", "minimum": 0}, "query": {"type": "string"},
+              "chat_id": {"type": "string"}, "before": {"type": "integer", "minimum": 0}}),
         tool("status", "Dictator's state: model and provider, requests today, internet, plugins, agents, automations."),
         tool("list_models", "Models the user allowed, and the current one."),
         tool("set_model", "Switch the model (and optionally the reasoning effort) for every chat.",
@@ -57,6 +64,33 @@ class HarnessService(Service):
         if not re.fullmatch(r"[a-f0-9]{20}", ref):
             raise ToolFailure("Use the reference from the folded messages.")
         return "dictator-history:" + ref
+
+    async def t_current_chat_project(self, args: dict[str, Any], ctx: ToolContext) -> Any:
+        turns = self.h.turns
+        current = getattr(turns, "desktop_project_turns", {}).get(ctx.session_key)
+        if ctx.source != "chat" or not current or ctx.chat != current[0]:
+            raise ToolFailure("Open a local Dictator desktop chat to inspect its project.")
+        name, members = self.h.chat_projects.current(ctx.chat)
+        if name != current[1]:
+            raise ToolFailure("The chat's project changed during this turn.")
+        offset = max(0, int_arg(args, "offset") or 0)
+        member, query = text_arg(args, "chat_id"), text_arg(args, "query")
+        if member:
+            if member not in members:
+                raise ToolFailure("This chat is outside the current project.")
+            result = await asyncio.to_thread(turns.history.project_page, member, int_arg(args, "before"))
+        elif query:
+            result = await asyncio.to_thread(turns.history.search_project, members, query, offset)
+        else:
+            page = members[offset:offset + 40]
+            def listing():
+                titles = [first_chat_title(turns.history.messages(m)) or None for m in page]
+                return {"titles": titles, "chats": [{"chat_id": m, "title": title} for m, title in zip(page, titles, strict=True)],
+                        "next_offset": offset + len(page) if offset + len(page) < len(members) else None}
+            result = await asyncio.to_thread(listing)
+        if self.h.chat_projects.current(ctx.chat) != (name, members):
+            raise ToolFailure("Project membership changed. Look up the project again.")
+        return {"project": name, "chat_count": len(members), **result}
 
     async def t_status(self, args: dict[str, Any], ctx: ToolContext) -> Any:
         cfg = self.h.config

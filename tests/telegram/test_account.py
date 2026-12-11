@@ -16,6 +16,78 @@ API_HASH = "0123456789abcdef0123456789abcdef"
 SESSION = "1BVtsOK8Bu0-fake-session-string"
 
 
+async def test_two_qr_accounts_receive_independently_and_restore(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+
+    from tg_fakes import ALI, user
+
+    from dictator.telegram import install
+
+    h = make_harness(tmp_path, monkeypatch)
+    ids = iter((1001, 1002))
+    created = []
+
+    class MultiClient(LoginClient):
+        async def get_me(self):
+            return self.me
+
+        async def __call__(self, request):
+            if type(request).__name__ == "GetUsersRequest":
+                return [self.me]
+            return await super().__call__(request)
+
+        async def qr_login(self, ignored_ids=None):
+            self.ignored_ids = ignored_ids
+            return await super().qr_login()
+
+    def factory(session, api_id, api_hash):
+        assert (api_id, api_hash) == (111, API_HASH)
+        uid = int(session.split("/")[1]) if session else next(ids)
+        client = MultiClient(session, authorized=bool(session))
+        client.me = user(uid, f"User {uid}")
+        client.session = SimpleNamespace(save=lambda: f"test/{uid}")
+        client.add_event_handler, client.remove_event_handler = Mock(), Mock()
+        created.append(client)
+        return client
+
+    executor = install(h, client_factory=factory)
+    group = h.components["telegram_accounts"]
+    group.primary.set_api(111, API_HASH)
+    for uid in ("1001", "1002"):
+        account = group.new_login()
+        assert (await account.begin_qr_login())["state"] == "qr_waiting"
+        account.client.qr_ready.set()
+        assert (await account.wait_qr())["user"]["id"] == uid
+    assert created[1].ignored_ids == [1001]
+    assert set(executor.accounts) == {"1001", "1002"}
+    assert executor.default_account == "1001"
+    hooks = h.components["hooks"] = Mock()
+    event = SimpleNamespace(chat_id=ALI.id, id=7, sender_id=ALI.id, get_chat=AsyncMock(return_value=ALI),
+                            raw_text="hello", message=SimpleNamespace(mentioned=False), is_private=True)
+    for client in created:
+        callback, _builder = client.add_event_handler.call_args.args
+        await callback(event)
+    assert [c.kwargs["account"] for c in hooks.emit.call_args_list] == ["1001", "1002"]
+    assert all(a.received == 1 for a in group.members)
+    event.chat_id = 777000
+    await group.primary.incoming(event)
+    assert hooks.emit.call_count == 2
+    await group.stop()
+
+    restored_h = make_harness(tmp_path, monkeypatch)
+    restored = install(restored_h, client_factory=factory)
+    group = restored_h.components["telegram_accounts"]
+    await group.start()
+    assert set(restored.accounts) == {"1001", "1002"}
+    assert all(a.connected for a in group.members)
+    assert group.primary._session() == "test/1001"
+    await group.saved["1002"].logout()
+    assert list(restored.accounts) == ["1001"]
+    assert group.primary.connected and group.primary._session() == "test/1001"
+    assert not restored_h.secrets.get("telethon-session:1002")
+    await group.stop()
+
+
 class LoginClient:
     def __init__(self, session: str, *, authorized: bool = False, password: bool = False):
         self.session = SimpleNamespace(save=lambda: SESSION)
@@ -144,14 +216,17 @@ async def test_needs_api_first(env):
     assert json.loads(harness.secrets.get(API_SECRET)) == {"api_id": 12345, "api_hash": API_HASH}
 
 
-async def test_phone_code_flow_saves_session_only_in_secret(env):
+async def test_phone_code_flow_saves_session_only_in_secret(env, monkeypatch):
+    from dictator.core import language
+
+    monkeypatch.setattr(language.locale, "getlocale", lambda: ("ru_RU", "UTF-8"))
     harness, account, made, options, ready = env
     account.set_api(12345, API_HASH)
     s = await account.begin_login("+998 90 000")
     assert s["error"] == "login.phone_invalid"
     s = await account.begin_login("+998 90 123-45-67")
     assert s["state"] == "code_sent" and s["phone"] == "+998•••••••67"
-    assert "Kod" in s["message"]  # Uzbek by default
+    assert "Код" in s["message"]  # follow the system language when no preference is set
     s = await account.submit_code("11111")
     assert s["state"] == "code_sent" and s["error"] == "login.code_invalid"
     s = await account.submit_code("12-345")
@@ -194,6 +269,77 @@ async def test_qr_login(env):
     made[0].qr_ready.set()
     s = await account.wait_qr()
     assert s["state"] == "ready"
+
+
+@pytest.mark.parametrize("expire", [asyncio.TimeoutError, lambda: errors.AuthTokenExpiredError(request=None)])
+async def test_expired_qr_rotates_and_new_code_signs_in(env, monkeypatch, expire):
+    from unittest.mock import AsyncMock
+
+    _, account, _, _, _ = env
+    account.set_api(12345, API_HASH)
+    refreshed = asyncio.Event()
+
+    class ExpiringQR:
+        url = "tg://login?token=first"
+
+        async def wait(self):
+            if not refreshed.is_set():
+                raise expire()
+            await account.client.qr_ready.wait()
+            return ME
+
+        async def recreate(self):
+            self.url = "tg://login?token=second"
+            refreshed.set()
+
+    monkeypatch.setattr(LoginClient, "qr_login", AsyncMock(return_value=ExpiringQR()))
+    assert (await account.begin_qr_login())["qr_url"].endswith("first")
+    await asyncio.wait_for(refreshed.wait(), 1)
+    assert account.status()["qr_url"].endswith("second") and not account.error
+    account.client.qr_ready.set()
+    assert (await asyncio.wait_for(account.wait_qr(), 1))["state"] == "ready"
+
+
+async def test_scan_accepted_while_replacing_qr(env, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from telethon.tl import types
+
+    _, account, _, _, _ = env
+    account.set_api(12345, API_HASH)
+    qr = SimpleNamespace(url="tg://login?token=first", wait=AsyncMock(side_effect=asyncio.TimeoutError))
+
+    async def renew():
+        qr._resp = types.auth.LoginTokenSuccess(authorization=SimpleNamespace(user=ME))
+
+    qr.recreate = renew
+    monkeypatch.setattr(LoginClient, "qr_login", AsyncMock(return_value=qr))
+    monkeypatch.setattr(LoginClient, "_on_login", AsyncMock(), raising=False)
+    await account.begin_qr_login()
+    assert (await asyncio.wait_for(account.wait_qr(), 1))["state"] == "ready"
+    account.client._on_login.assert_awaited_once_with(ME)
+
+
+async def test_cancel_qr_during_renewal(env, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    _, account, _, _, _ = env
+    account.set_api(12345, API_HASH)
+    renewing = asyncio.Event()
+
+    async def renew():
+        renewing.set()
+        await asyncio.Event().wait()
+
+    qr = SimpleNamespace(url="tg://login?token=first", wait=AsyncMock(side_effect=asyncio.TimeoutError),
+                         recreate=renew)
+    monkeypatch.setattr(LoginClient, "qr_login", AsyncMock(return_value=qr))
+    await account.begin_qr_login()
+    await asyncio.wait_for(renewing.wait(), 1)
+    assert not account.status()["qr_url"]
+    assert (await account.cancel_login())["state"] == "signed_out"
+    assert "qr_url" not in account.status()
+    assert account._qr_task is None
 
 
 async def test_qr_login_with_password(env):

@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from ..core.monitoring import MonitorFeed
 from .agents import CustomAgents
 from .automations import Automations
 from .common import AutomationError, Runner
+from .dashboard import DashboardStore
 from .goals import ChatGoals
 from .groups import AgentGroups
 from .hooks import AppHooks
@@ -28,7 +30,9 @@ class AutomationHub:
     def __init__(self, harness: Any):
         self.harness = harness
         state = harness.paths.state_file
+        self.dashboard = DashboardStore(state("monitor-dashboard.json"))
         self.runner = Runner(harness)
+        self.runner.monitor_feed = MonitorFeed()
         self.agents = CustomAgents(state("agents.json"), self.runner)
         self.automations = Automations(state("automations.json"), self.runner, self.agents)
         self.timers = ChatTimers(state("timers.json"), self.runner)

@@ -286,7 +286,7 @@ class _BoxLabel(QLabel):
             self.box.setFocus(Qt.FocusReason.MouseFocusReason)
 
 
-def wrapping_check(box: QCheckBox) -> QWidget:
+def wrapping_check(box: QCheckBox, *, trailing: bool = False) -> QWidget:
     """A check box whose label wraps on a narrow page (a plain QCheckBox keeps one line and widens the page).
     The box keeps its signals and state; its text moves to a label that toggles it when clicked."""
     holder = QWidget()
@@ -301,6 +301,6 @@ def wrapping_check(box: QCheckBox) -> QWidget:
     if box.testAttribute(Qt.WidgetAttribute.WA_WState_ExplicitShowHide) and box.isHidden():
         label.hide()
     box.installEventFilter(_FocusMirror(box, label))
-    lay.addWidget(box, 0, Qt.AlignmentFlag.AlignTop)
     lay.addWidget(label, 1)
+    lay.insertWidget(1 if trailing else 0, box, 0, Qt.AlignmentFlag.AlignVCenter)
     return holder

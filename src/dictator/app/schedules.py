@@ -15,11 +15,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -27,9 +27,10 @@ from PySide6.QtWidgets import (
 
 from ..contracts import BOT_CHAT
 from ..core.harness import Harness
-from . import icons, theme
+from . import theme
 from .bridge import Bridge
 from .i18n import tr
+from .settings_list import SettingsList, describe
 
 # (label key, minutes; None = custom)
 REPEATS = [("sched.once", 0), ("sched.hourly", 60), ("sched.daily", 1440), ("sched.weekly", 10080),
@@ -163,37 +164,13 @@ class SchedulesPage(QWidget):
 
         box, bl = card(tr("page.schedules"))
         bl.addWidget(muted_label(tr("sched.hint")))
-        self.tree = QTreeWidget()
-        self.tree.setRootIsDecorated(False)
-        self.tree.setHeaderLabels([tr("sched.col.name"), tr("sched.col.next"), tr("sched.col.repeat"),
-                                   tr("sched.col.state"), tr("sched.col.runs")])
-        self.tree.setColumnWidth(0, 260)
-        self.tree.setColumnWidth(1, 110)
-        self.tree.setColumnWidth(2, 130)
-        self.tree.setColumnWidth(3, 90)
-        self.tree.setIconSize(icons.pixmap("clock", "#000", 20).size())
-        self.tree.itemDoubleClicked.connect(lambda _i, _c: self.edit())
-        self.tree.itemSelectionChanged.connect(self._selection)
+        self.tree = SettingsList(tr("page.schedules"))
+        self.tree.actionRequested.connect(self.job_menu)
         bl.addWidget(self.tree, 1)
-        self.empty = muted_label(tr("sched.empty"))
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        bl.addWidget(self.empty, 1)          # takes the tree's room when there are no jobs (hint stays on top)
         row = QHBoxLayout()
-        self.remove_btn = theme.mark(QPushButton(tr("btn.remove")), danger=True)
-        self.remove_btn.clicked.connect(self.remove)
-        self.pause_btn = QPushButton(tr("sched.pause"))
-        self.pause_btn.clicked.connect(self.toggle_pause)
-        self.run_btn = QPushButton(tr("sched.run_now"))
-        self.run_btn.clicked.connect(self.run_now)
-        self.edit_btn = QPushButton(tr("sched.edit"))
-        self.edit_btn.clicked.connect(self.edit)
-        self.calm_btn = QPushButton(tr("sched.stop_acting"))   # an acting watch back to reporting only
-        self.calm_btn.clicked.connect(self.stop_acting)
+        row.addStretch()
         add = theme.mark(QPushButton(tr("sched.new")), primary=True)
         add.clicked.connect(self.add)
-        for b in (self.remove_btn, self.pause_btn, self.run_btn, self.edit_btn, self.calm_btn):
-            row.addWidget(b)
-        row.addStretch()
         row.addWidget(add)
         bl.addLayout(row)
         self.note = muted_label()
@@ -220,13 +197,6 @@ class SchedulesPage(QWidget):
             out.append((BOT_CHAT, "🤖 " + tr("page.bot")))
         return out or [("local-1", tr("app.name"))]
 
-    def selected(self) -> Any:
-        item = self.tree.currentItem()
-        if item is None:
-            return None
-        found = [a for a in self.store.all if a.id == item.data(0, Qt.ItemDataRole.UserRole)]
-        return found[0] if found else None
-
     def showEvent(self, e) -> None:  # noqa: N802 - jobs may have run or been added from a chat meanwhile
         super().showEvent(e)
         self.refresh()
@@ -237,46 +207,63 @@ class SchedulesPage(QWidget):
         self._timer.stop()
 
     def refresh(self) -> None:
-        c = theme.current()
-        keep = self.selected()
+        current = self.tree.currentItem()
+        keep = current.data(0, Qt.ItemDataRole.UserRole) if current else None
         scroll = self.tree.verticalScrollBar().value()
         self.tree.clear()
         items = self.store.all
         for a in items:
-            name = a.title if a.kind == "schedule" else f"{'⚡' if a.act else '👁'} {a.title}"
             state = tr("sched.paused") if a.paused else tr("sched.active")
-            row = QTreeWidgetItem([name, "—" if a.paused else local(a.nextRun),
-                                   every_text(a.everyMinutes) if a.kind == "schedule"
-                                   else tr("sched.watch_every", n=a.everyMinutes), state, str(a.runs)])
+            repeat = every_text(a.everyMinutes) if a.kind == "schedule" else tr("sched.watch_every", n=a.everyMinutes)
+            meta = " · ".join(filter(None, (None if a.paused else local(a.nextRun), repeat,
+                                             f"{tr('sched.col.runs')} {a.runs}")))
+            row = QTreeWidgetItem([a.title])
             row.setData(0, Qt.ItemDataRole.UserRole, a.id)
-            row.setIcon(0, icons.icon("pause" if a.paused else "clock", c.muted if a.paused else c.accent, 20))
+            glyph = "clock" if a.kind == "schedule" else ("bolt" if a.act else "monitors")
+            describe(row, subtitle=meta, badge=state, tone="muted" if a.paused else "ok",
+                     glyph=glyph, trailing="more_horizontal")
             tip = a.instructions[:600]
             if a.kind == "watch" and a.act:
                 tip = tr("sched.acts_tip") + "\n\n" + tip
             if a.lastResult:
                 tip += f"\n\n{tr('sched.last')} ({local(a.lastRun)}):\n{a.lastResult[:600]}"
-            for col in range(5):
-                row.setToolTip(col, tip)
+            row.setToolTip(0, tip)
             self.tree.addTopLevelItem(row)
-            if keep is not None and keep.id == a.id:
+            if keep == a.id:
                 self.tree.setCurrentItem(row)
         self.tree.verticalScrollBar().setValue(scroll)       # a 5 s refresh must not jump the list to the top
-        self.tree.setVisible(bool(items))
-        self.empty.setVisible(not items)
+        self.tree.set_empty_text("" if items else tr("sched.empty"))
         if self.h.status.phase != "ready" and items:
             self.note.setText(tr("sched.agent_off"))
         elif not self.note.property("sticky"):
             self.note.setText("")
-        self._selection()
 
-    def _selection(self) -> None:
-        a = self.selected()
-        for b in (self.remove_btn, self.pause_btn, self.run_btn, self.edit_btn):
-            b.setEnabled(a is not None)
-        self.calm_btn.setVisible(a is not None and a.kind == "watch" and a.act)
-        if a is not None:
-            self.pause_btn.setText(tr("sched.resume") if a.paused else tr("sched.pause"))
-            self.edit_btn.setEnabled(a.kind == "schedule")
+    def job_menu(self, row):
+        job_id = row.data(0, Qt.ItemDataRole.UserRole)
+        job = next((entry for entry in self.store.all if entry.id == job_id), None)
+        if not job:
+            return
+        menu = QMenu(self.tree)
+
+        def add(key, callback):
+            # The five-second refresh can replace every row while the menu is open.
+            def invoke():
+                current = next((entry for entry in self.store.all if entry.id == job_id), None)
+                if current is not None:
+                    callback(current)
+            menu.addAction(tr(key), invoke)
+
+        pause = not job.paused
+        add("sched.pause" if pause else "sched.resume",
+            lambda current: self._try(lambda: self.store.pause(current.id, pause)))
+        add("sched.run_now", self.run_now)
+        if job.kind == "schedule":
+            add("sched.edit", self.edit)
+        if job.kind == "watch" and job.act:
+            add("sched.stop_acting", self.stop_acting)
+        menu.addSeparator()
+        add("btn.remove", self.remove)
+        self.tree.popup(row, menu)
 
     def _try(self, fn, done: str = "") -> bool:
         try:
@@ -307,8 +294,7 @@ class SchedulesPage(QWidget):
                      tr("sched.added", when=v["at"].strftime("%d.%m %H:%M"))):
             self.h.log("schedules", f"added from the app: {v['title']}")
 
-    def edit(self) -> None:
-        a = self.selected()
+    def edit(self, a) -> None:
         if a is None or a.kind != "schedule":
             return
         dlg = ScheduleDialog(self, self.targets(), item=a)
@@ -320,18 +306,11 @@ class SchedulesPage(QWidget):
         self._try(lambda: self.store.update(a.id, title=v["title"], instructions=v["prompt"],
                                             every_minutes=v["every"], at=v["at"]), tr("sched.saved"))
 
-    def stop_acting(self) -> None:
-        a = self.selected()
+    def stop_acting(self, a) -> None:
         if a is not None and a.kind == "watch" and a.act:
             self._try(lambda: self.store.update(a.id, act=False), tr("sched.stopped_acting"))
 
-    def toggle_pause(self) -> None:
-        a = self.selected()
-        if a is not None:
-            self._try(lambda: self.store.pause(a.id, not a.paused))
-
-    def run_now(self) -> None:
-        a = self.selected()
+    def run_now(self, a) -> None:
         if a is None:
             return
 
@@ -341,8 +320,7 @@ class SchedulesPage(QWidget):
             self.store.update(a.id, at=dt.datetime.now().astimezone())
         self._try(go, tr("sched.run_soon"))
 
-    def remove(self) -> None:
-        a = self.selected()
+    def remove(self, a) -> None:
         if a is None:
             return
         from .window import confirm_box

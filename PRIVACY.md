@@ -5,7 +5,7 @@ developers receive nothing from it.
 
 ## What stays on your PC
 
-Settings, chats, memory, logs and downloaded models live in `%LOCALAPPDATA%\Dictator` (or the folder you chose in
+Settings, chats, memory, logs and downloaded models live in `%LOCALAPPDATA%\DictatorLocal` (or the folder you chose in
 Setup). API keys, the ChatGPT and Telegram sign-ins and other secrets are encrypted there with Windows DPAPI, so only
 your Windows account can read them. Uninstalling asks whether to delete this folder.
 

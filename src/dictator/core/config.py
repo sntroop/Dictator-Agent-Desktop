@@ -66,18 +66,18 @@ class HarnessConfig:
     # --- safety ---
     lockdown: bool = False
     lockdownRestore: dict[str, Any] | None = None
-    deepMemoryLocal: bool = True       # run deep memory (Hindsight) on this PC
+    deepMemoryLocal: bool = False       # run deep memory (Hindsight) on this PC
     bypassPermissions: bool = False   # approve every confirmation at once (only the app can turn it on)
 
     # --- Windows-only ---
     runMode: str = "native"          # "native": Hermes runs on Windows (full control) | "docker": isolated container
     dockerContext: str = ""          # empty = current docker context
-    agentImage: str = "dictator-agent"
-    relayImage: str = "dictator-relay"
+    agentImage: str = "dictator-local-agent"
+    relayImage: str = "dictator-local-relay"
     launchAtLogin: bool = False
     keepAwake: bool = False
     language: str = ""               # UI language: "" = system, "uz", "en", "ru"
-    autoUpdate: bool = True          # look for a new release on GitHub every few hours (dictator.update)
+    autoUpdate: bool = False          # look for a new release on GitHub every few hours (dictator.update)
 
     @classmethod
     def field_names(cls) -> set[str]:

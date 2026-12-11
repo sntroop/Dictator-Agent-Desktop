@@ -33,10 +33,9 @@ def install(harness: Harness) -> None:
         def step(sid: str, done: bool, title: str, who: str = "agent", detail: str = "") -> None:
             steps.append({"id": sid, "done": done, "title": title, "who": who, "detail": detail})
 
-        from .keys import has_model_key
+        from .keys import model_connected
 
-        has_key = has_model_key(h)
-        step("provider", cfg.providerConfigured and (has_key or cfg.provider in ("ollama", "lmstudio")),
+        step("provider", model_connected(h),
              "Model provider and key", "user" if cfg.providerConfigured else "agent",
              f"{cfg.provider}/{cfg.model}")
         runtime = h.components.get("runtime")
@@ -116,8 +115,7 @@ def install(harness: Harness) -> None:
 
 def launch_app() -> bool:
     """Start dictator-app detached (used by `dictator launch`)."""
-    exe = shutil.which("dictator-app")
-    args = [exe] if exe else [sys.executable, "-m", "dictator.app.main"]
+    args = [sys.executable, "-m", "dictator.app.launch"]
     flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     subprocess.Popen(args, creationflags=flags, close_fds=True)  # noqa: S603
     return True
