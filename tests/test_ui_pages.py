@@ -1454,6 +1454,19 @@ def test_contextual_specialists_and_prompt_shortcuts(harness, bridge, qapp):
     qapp.processEvents()
 
 
+def test_workspace_close_before_open_cannot_reopen_and_invalid_lease_cannot_take_over(harness, bridge, qapp):
+    from dictator.app.window import MainWindow
+
+    win = MainWindow(harness, bridge)
+    workspace = win.telegram_workspace
+    chat = "local-td-42"
+    assert workspace.command("close", "1" * 32, chat) == {}
+    assert "error" in workspace.command("open", "1" * 32, chat)
+    assert "error" in workspace.command("touch", "2" * 32, chat)
+    assert workspace.surface is None
+    win.deleteLater()
+
+
 def test_settings_holds_every_section_and_goes_back(harness, bridge, qapp):
     from dictator.app.window import MainWindow
 

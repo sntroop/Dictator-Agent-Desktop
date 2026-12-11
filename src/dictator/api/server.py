@@ -79,6 +79,7 @@ class ClientAPI:
         r.add_post("/v1/telegram/message", self.message)
         r.add_get("/v1/telegram/history", self.history)
         r.add_post("/v1/telegram/usage", self.telegram_usage)
+        r.add_post("/v1/telegram/workspace", self.telegram_workspace)
         r.add_post("/v1/cancel", self.cancel)
         r.add_post("/v1/reset", self.reset)
         r.add_post("/v1/command", self.command)
@@ -228,6 +229,21 @@ class ClientAPI:
         if not handler:
             return web.json_response({"error": "Open the Dictator desktop app first"}, status=503)
         return web.json_response(await handler(action, chat, text))
+
+    async def telegram_workspace(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        chat, lease, action = (body.get(key) for key in ("chat", "lease", "action"))
+        draft = body.get("draft", "")
+        if (not isinstance(chat, str) or not native_telegram_account(chat)
+                or not isinstance(lease, str) or not re.fullmatch(r"[a-f0-9]{32}", lease)
+                or not isinstance(action, str) or action not in {"open", "touch", "close"}
+                or not isinstance(draft, str) or len(draft) > 1_000_000):
+            raise web.HTTPBadRequest()
+        handler = self.h.components.get("telegram_workspace")
+        if handler is None:
+            return web.json_response({"error": "Open the Dictator desktop app first"}, status=503)
+        result = await handler(action, lease, chat, draft)
+        return web.json_response(result, status=409 if "error" in result else 200)
 
     async def telegram_usage(self, request: web.Request) -> web.Response:
         data = await self._json(request)

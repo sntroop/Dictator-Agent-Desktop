@@ -1937,6 +1937,9 @@ class MainWindow(QMainWindow):
         self.unread: dict[str, int] = {}
         self._saved: dict[str, list[dict]] = {}       # history of chats not opened yet (read once, not every tick)
         self._mtimes: dict[str, float] = {}           # chat id -> its history file's mtime (talks that go on elsewhere)
+        from .telegram_workspace import TelegramWorkspace
+        self.telegram_workspace = TelegramWorkspace(self)
+        h.components["telegram_workspace"] = self.telegram_workspace.handle
         h.components["desktop_intent"] = self.desktop_intent
         self.history = h.components.get("history")
         self.pins: list[str] = self._load_pins()      # pinned chats, top first (pinned-chats.json)
@@ -2258,6 +2261,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self, lambda: self.delete_chat(chat, ask=False))
 
     def toggle_floating(self):
+        if self.telegram_workspace.surface:
+            self.telegram_workspace.request_return()
+            return
         if self._floating_geometry is None:
             self._floating_geometry = (self.saveGeometry(), self.minimumSize(), self.rail.isVisible())
             self.monitor_panel.dismiss()
@@ -3201,6 +3207,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e) -> None:  # noqa: N802 - hide to the tray, like the macOS menu bar app
         e.ignore()
+        if self.telegram_workspace.surface:
+            self.telegram_workspace.request_return()
+            return
         if self._temp_chat:
             self.delete_chat(self._temp_chat, ask=False)
         self.hide()

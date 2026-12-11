@@ -196,7 +196,8 @@ def main() -> int:
     _qt_translations(app, language())
     lock = QLockFile(str(harness.paths.home / "app.lock"))
     if not lock.tryLock(100):
-        QMessageBox.information(None, tr("app.name"), tr("app.already_running"))
+        if "--telegram-host" not in sys.argv:
+            QMessageBox.information(None, tr("app.name"), tr("app.already_running"))
         return 0
     _hold_setup_mutex()
     theme.apply(app)
@@ -213,7 +214,9 @@ def main() -> int:
         tray.bridge.run_async(harness.components["runtime"].start())
     from .settings_page import needs_guide
 
-    if needs_guide(harness):                          # the very first run: the step-by-step setup
+    if "--telegram-host" in sys.argv:
+        pass  # Telegram is the visible entry point. The tray and the local API stay available.
+    elif needs_guide(harness):                          # the very first run: the step-by-step setup
         QTimer.singleShot(0, tray.window.start_guide)
     elif theme.current() is theme.MAC:
         QTimer.singleShot(0, lambda: tray.window.show_page("settings" if has_key else "model"))

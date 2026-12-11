@@ -68,6 +68,24 @@ async def test_telegram_usage_requires_full_scope_and_current_consent(client):
     assert "Trips" in usage.digests(include_today=True)[0][1]
 
 
+async def test_workspace_bound_to_full_scope_and_native_chat(client):
+    c, api = client
+    seen = []
+    async def workspace(action, lease, chat, draft):
+        seen.append((action, chat, draft))
+        return {"window": "42"} if action == "open" else {"draft": "written in full view"}
+    api.h.components["telegram_workspace"] = workspace
+    path = "/v1/telegram/workspace"
+    body = {"action": "open", "lease": "0" * 32, "chat": "local-td-2a", "draft": "unfinished"}
+    for token in ("", api.setup_token):
+        assert (await c.post(path, json=body, headers=auth(token))).status == 403
+    for change in ({"chat": "local-1"}, {"action": []}, {"lease": "bad"}):
+        assert (await c.post(path, json={**body, **change}, headers=auth(api.full_token))).status == 400
+    result = await c.post(path, json=body, headers=auth(api.full_token))
+    assert await result.json() == {"window": "42"}
+    assert seen == [("open", "local-td-2a", "unfinished")]
+
+
 async def test_status_is_public_but_reduced(client):
     c, api = client
     r = await c.get("/v1/status")
