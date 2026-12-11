@@ -1,7 +1,13 @@
-<p align="center"><img src="assets/dictator-512.png" width="82" alt=""></p>
-<h1 align="center">Dictator Agent Desktop</h1>
-<p align="center">ИИ-ассистент для Windows с проектами, голосовым вводом и наблюдениями в Telegram.</p>
-<p align="center"><a href="#запуск-на-windows">Запуск на Windows</a> · <a href="#как-выглядит-приложение">Скриншоты</a> · <a href="README.en.md">English</a></p>
+<p align="center"><img src="docs/media/header.svg" width="100%" alt="Dictator Agent Desktop для Windows"></p>
+<p align="center">
+  <a href="#запуск-на-windows"><img src="docs/media/windows.svg" alt="Windows"></a>
+  <a href="pyproject.toml"><img src="docs/media/python.svg" alt="Python 3.12"></a>
+  <a href="#запуск-на-windows"><img src="docs/media/telegram.svg" alt="Telegram"></a>
+  <a href="LICENSE"><img src="docs/media/license.svg" alt="Apache 2.0"></a>
+</p>
+<p align="center"><a href="#запуск-на-windows"><strong>Запуск на Windows</strong></a> &nbsp;·&nbsp; <a href="#как-выглядит-приложение">Галерея</a> &nbsp;·&nbsp; <a href="PRIVACY.md">Обработка данных</a> &nbsp;·&nbsp; <a href="README.md">English</a></p>
+
+Соберите переписки в проект, надиктуйте черновик или поручите ассистенту следить за Telegram-чатом. Пока он работает, можно развернуть журнал действий и посмотреть результаты наблюдения рядом с перепиской.
 
 ![Чат Dictator с историей проекта, агентами и голосовым вводом](docs/screenshots/workspace.png)
 
@@ -19,7 +25,21 @@
 
 <table><tr><td width="50%"><a href="docs/screenshots/monitor.png"><img src="docs/screenshots/monitor.png" alt="Журнал наблюдений рядом с чатом"></a></td><td width="50%"><a href="docs/screenshots/permissions.png"><img src="docs/screenshots/permissions.png" alt="Настройки разрешений Telegram в светлой теме"></a></td></tr><tr><td><b>Наблюдения.</b> Чат остаётся открыт рядом со списком проверок.</td><td><b>Разрешения.</b> Действия сгруппированы, для каждого можно выбрать правило.</td></tr></table>
 
-Снимки сделаны в Windows-приложении на демонстрационном профиле. Нажмите на изображение, чтобы открыть его в полном размере.
+<details>
+<summary><strong>Посмотреть, как открывается панель наблюдений</strong></summary>
+
+![Панель выдвигается справа, а переписка подстраивается по ширине](docs/screenshots/monitor-motion.webp)
+
+</details>
+
+<details>
+<summary><strong>Посмотреть историю действий агента</strong></summary>
+
+[![Развёрнутый вызов инструмента и результат в окне чата](docs/screenshots/activity.png)](docs/screenshots/activity.png)
+
+</details>
+
+Снимки и запись сделаны в Windows-приложении на демонстрационном профиле. Нажмите на изображение, чтобы открыть его в полном размере.
 
 ## Запуск на Windows
 
@@ -39,6 +59,8 @@ uv sync --locked --extra all --python 3.12
 Профиль этой сборки хранится в `%LOCALAPPDATA%\DictatorLocal`. При использовании облачной модели данные, необходимые для ответа, передаются выбранному провайдеру. Обновления из этой ветки устанавливаются через `git pull --ff-only` и повторный `uv sync --locked --extra all --python 3.12`. [Обработка данных](PRIVACY.md)
 
 ## Для разработки
+
+[![Проверка сборки Windows](https://github.com/sntroop/Dictator-Agent-Desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sntroop/Dictator-Agent-Desktop/actions/workflows/ci.yml)
 
 ```powershell
 uv sync --locked --extra all --extra dev --python 3.12

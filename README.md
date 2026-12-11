@@ -7,7 +7,7 @@
   <a href="#connect-telegram"><img src="docs/media/telegram.svg" alt="Telegram"></a>
   <a href="LICENSE"><img src="docs/media/license.svg" alt="Apache 2.0"></a>
 </p>
-<p align="center"><a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp; <a href="#gallery">Gallery</a> &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a> &nbsp;·&nbsp; <a href="https://github.com/sntroop/Dictator-Agent-Desktop/issues">Issues</a></p>
+<p align="center"><a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp; <a href="#gallery">Gallery</a> &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a> &nbsp;·&nbsp; <a href="https://github.com/sntroop/Dictator-Agent-Desktop/issues">Issues</a> &nbsp;·&nbsp; <a href="README.ru.md">Русский</a></p>
 
 Give each project its own conversations, dictate a draft and ask the assistant to watch a Telegram chat. While it works, you can open the tool trace or slide the monitor panel into view.
 
