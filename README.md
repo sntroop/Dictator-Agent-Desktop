@@ -48,6 +48,12 @@ Give each project its own conversations, dictate a draft and ask the assistant t
 
 The four screenshots and the animation were captured from the running Windows app with an English demo profile. Select an image to open it at full size.
 
+## Inside Telegram Desktop
+
+On Windows, open **Dictator** in the Telegram menu to keep the assistant beside your chats. Expand it for projects and settings, then collapse it to return to Telegram with the same draft and attachments.
+
+[Build the integrated Telegram client for Windows](integrations/telegram-desktop/README.md)
+
 ## Quick start
 
 Install [Git for Windows](https://git-scm.com/downloads/win) and [uv](https://docs.astral.sh/uv/getting-started/installation/). Then open PowerShell.

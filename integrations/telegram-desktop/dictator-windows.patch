@@ -1,0 +1,1861 @@
+diff --git a/README.md b/README.md
+index a7abfeab3c98465a95fa0e2511c8eb3aad41a8c8..bf4bc5fafaa8ce0e7bc08bf9639a2f41e839296e 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,10 @@
+-# [Telegram Desktop][telegram_desktop] – Official Messenger
++# Telegram Desktop with Dictator Local
+ 
+-This is the complete source code and the build instructions for the official [Telegram][telegram] messenger desktop client, based on the [Telegram API][telegram_api] and the [MTProto][telegram_proto] secure protocol.
++This Windows fork adds **Dictator** to Telegram’s chat list and message menu. Ask about a selected passage, stream replies or dictate into a draft. The assistant uses Dictator Local running on the same PC. [Windows setup and integration details](docs/dictator-windows.md)
++
++## Upstream Telegram Desktop
++
++The source and instructions below come from the official [Telegram Desktop][telegram_desktop] project, based on the [Telegram API][telegram_api] and the [MTProto][telegram_proto] secure protocol.
+ 
+ [![Version](https://badge.fury.io/gh/telegramdesktop%2Ftdesktop.svg)](https://github.com/telegramdesktop/tdesktop/releases)
+ [![Build Status](https://github.com/telegramdesktop/tdesktop/workflows/Windows./badge.svg)](https://github.com/telegramdesktop/tdesktop/actions)
+diff --git a/Telegram/CMakeLists.txt b/Telegram/CMakeLists.txt
+index 23a1a10ca89cd959a6e4fb6455adc19e81034643..4a8413850768f4814919ceaa64ae0e750a5d3f70 100644
+--- a/Telegram/CMakeLists.txt
++++ b/Telegram/CMakeLists.txt
+@@ -88,6 +88,10 @@ include(cmake/test_wallet_phrase_shares.cmake)
+ 
+ set_target_properties(Telegram PROPERTIES AUTOMOC ON)
+ 
++if (WIN32)
++    target_link_libraries(Telegram PRIVATE crypt32 dnsapi iphlpapi ws2_32)
++endif()
++
+ target_link_libraries(Telegram
+ PRIVATE
+     tdesktop::lib_fido2
+@@ -1022,6 +1026,15 @@ PRIVATE
+     dialogs/dialogs_news_interests.h
+     dialogs/dialogs_news_list.cpp
+     dialogs/dialogs_news_list.h
++    dictator/dictator_client.cpp
++    dictator/dictator_client.h
++    dictator/dictator_endpoint.cpp
++    dictator/dictator_endpoint.h
++    dictator/dictator_panel.cpp
++    dictator/dictator_panel.h
++    dictator/dictator_section.cpp
++    dictator/dictator_section.h
++    dictator/dictator_text.h
+     dialogs/dialogs_news_section.cpp
+     dialogs/dialogs_news_section.h
+     dialogs/dialogs_news_sources.cpp
+diff --git a/Telegram/SourceFiles/core/application.cpp b/Telegram/SourceFiles/core/application.cpp
+index 0719b6d4f67460a6b6649c055b1bffcb857c456b..edf6c9a145e8d1bc96c0a5f4db59312ab7babc45 100644
+--- a/Telegram/SourceFiles/core/application.cpp
++++ b/Telegram/SourceFiles/core/application.cpp
+@@ -153,6 +153,9 @@ base::options::toggle OptionSkipUrlSchemeRegister({
+ 	.id = kOptionSkipUrlSchemeRegister,
+ 	.name = "Skip URL scheme register",
+ 	.description = "Don't re-register tg:// URL scheme on autoupdate.",
++#ifdef Q_OS_WIN
++	.defaultValue = true,
++#endif
+ });
+ 
+ } // namespace
+diff --git a/Telegram/SourceFiles/core/launcher.cpp b/Telegram/SourceFiles/core/launcher.cpp
+index c58f229d061ae11f0e92b446b81bd3a261fe52c6..d1f816316a6581b081f7f5be1b1e306cf31d4925 100644
+--- a/Telegram/SourceFiles/core/launcher.cpp
++++ b/Telegram/SourceFiles/core/launcher.cpp
+@@ -654,6 +654,12 @@ void Launcher::processArguments() {
+ 	gStartInTray = parseResult.contains("-startintray");
+ 	gQuit = parseResult.contains("-quit");
+ 	_customWorkingDir = parseResult.value("-workdir", {}).join(QString());
++#ifdef Q_OS_WIN
++	if (_customWorkingDir.isEmpty()) {
++		const auto localData = qEnvironmentVariable("LOCALAPPDATA");
++		if (!localData.isEmpty()) _customWorkingDir = QDir(localData).filePath(u"Telegram Dictator/profile"_q);
++	}
++#endif
+ 	if (!_customWorkingDir.isEmpty()) {
+ 		_customWorkingDir = QDir(_customWorkingDir).absolutePath() + '/';
+ 	}
+diff --git a/Telegram/SourceFiles/core/local_url_handlers.cpp b/Telegram/SourceFiles/core/local_url_handlers.cpp
+index dee532f6c522461478163919f259748bfb2819a5..77c8e45e9fed182a37dc587beb460f1a80ce014b 100644
+--- a/Telegram/SourceFiles/core/local_url_handlers.cpp
++++ b/Telegram/SourceFiles/core/local_url_handlers.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "core/local_url_handlers.h"
++#include "dictator/dictator_section.h"
+ 
+ #include "core/deep_links/deep_links_router.h"
+ #include "api/api_confirm_phone.h"
+@@ -218,6 +219,13 @@ void SavePersonalChannel(
+ 	}
+ }
+ 
++bool OpenDictatorChat(Window::SessionController *controller, const Match &, const QVariant &) {
++	if (!controller) return false;
++	Dictator::Show(controller);
++	controller->window().activate();
++	return true;
++}
++
+ bool JoinGroupByHash(
+ 		Window::SessionController *controller,
+ 		const Match &match,
+@@ -1864,6 +1872,9 @@ bool TryRouterForLocalUrl(
+ 
+ const std::vector<LocalUrlHandler> &LocalUrlHandlers() {
+ 	static auto Result = std::vector<LocalUrlHandler>{
++#ifdef Q_OS_WIN
++		{ u"^dictator/?$"_q, OpenDictatorChat },
++#endif
+ 		{
+ 			u"^join/?\\?invite=([a-zA-Z0-9\\.\\_\\-]+)(&|$)"_q,
+ 			JoinGroupByHash
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
+index 4165ded96a530f82e246b815abdcb63d7caba26a..c8a820db979bdd774535ef7c2c6558edd4410904 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
++++ b/Telegram/SourceFiles/dialogs/dialogs_widget.cpp
+@@ -64,6 +64,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_app_config.h"
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
++#include "dictator/dictator_section.h"
+ #include "main/main_session_settings.h"
+ #include "mainwidget.h"
+ #include "mainwindow.h"
+@@ -555,6 +556,13 @@ Widget::Widget(
+ 		&st::popupMenuWithIcons,
+ 		std::move(fillPasscodeMenu));
+ 
++#ifdef Q_OS_WIN
++	if (_layout == Layout::Main) {
++		_dictator.create(this, u"Dictator"_q, st::dialogsLoadMoreButton,
++			st::menuIconChatBubble, st::menuIconChatBubble, false);
++		_dictator->addClickHandler([=] { Dictator::Show(controller); });
++	}
++#endif
+ 	setupMainMenuToggle();
+ 	setupShortcuts();
+ 	if (_stories) {
+@@ -4790,6 +4798,11 @@ void Widget::updateControlsGeometry() {
+ 				buttonHeight);
+ 		}
+ 	};
++	if (_dictator) {
++		_dictator->setVisible(!_showAnimation && !_openedFolder && !_openedForum
++			&& !_openedCommunity && _searchState.query.isEmpty() && !_suggestions && narrowRatio < 0.5);
++		putBottomButton(_dictator);
++	}
+ 	putBottomButton(_updateTelegram);
+ 	putBottomButton(_downloadBar);
+ 	putBottomButton(_loadMoreChats);
+diff --git a/Telegram/SourceFiles/dialogs/dialogs_widget.h b/Telegram/SourceFiles/dialogs/dialogs_widget.h
+index e019c6011497cae6c05706ce5babdab4706622a6..4926f678d834c4a96466eb5a3fe666a9896ee3cd 100644
+--- a/Telegram/SourceFiles/dialogs/dialogs_widget.h
++++ b/Telegram/SourceFiles/dialogs/dialogs_widget.h
+@@ -392,6 +392,7 @@ private:
+ 	std::unique_ptr<Suggestions> _suggestions;
+ 	std::vector<std::unique_ptr<Suggestions>> _hidingSuggestions;
+ 	object_ptr<BottomButton> _updateTelegram = { nullptr };
++	object_ptr<BottomButton> _dictator = { nullptr };
+ 	object_ptr<BottomButton> _loadMoreChats = { nullptr };
+ 	std::unique_ptr<Ui::DownloadBar> _downloadBar;
+ 	std::unique_ptr<Window::ConnectionState> _connecting;
+diff --git a/Telegram/SourceFiles/dictator/dictator_client.cpp b/Telegram/SourceFiles/dictator/dictator_client.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..92f2886736603ae8ae642675fe77ab983047fdb9
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_client.cpp
+@@ -0,0 +1,81 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "dictator/dictator_client.h"
++
++#include "dictator/dictator_endpoint.h"
++#include "dictator/dictator_text.h"
++
++#include <QtCore/QJsonDocument>
++#include <QtCore/QUuid>
++#include <QtNetwork/QNetworkProxy>
++#include <QtNetwork/QNetworkReply>
++
++namespace Dictator {
++
++Client::Client(quint64 account)
++: _chat("local-td-" + QString::number(account, 16)) {
++	_discovery.setMaxThreadCount(1);
++	_network.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
++}
++
++Client::~Client() {
++	_discovery.clear();
++	_discovery.waitForDone();
++	for (const auto reply : _network.findChildren<QNetworkReply*>()) {
++		reply->disconnect(this);
++		reply->abort();
++	}
++}
++
++void Client::queueQuote(QString text) {
++	_quotes.enqueue({ QUuid::createUuid().toString(QUuid::Id128), std::move(text) });
++}
++
++void Client::workspace(QString action, QString lease, std::function<void(QJsonObject)> done, QString waitMode) {
++	// Reading the owner table and unlocking DPAPI can stall Windows input and painting.
++	_discovery.start([this, action = std::move(action), lease = std::move(lease),
++			done = std::move(done), waitMode = std::move(waitMode)]() mutable {
++		auto endpoint = LocalEndpoint();
++		QMetaObject::invokeMethod(this, [this, action = std::move(action), lease = std::move(lease),
++				done = std::move(done), waitMode = std::move(waitMode), endpoint = std::move(endpoint)]() mutable {
++			postWorkspace(std::move(action), std::move(lease), std::move(done), std::move(waitMode),
++				endpoint ? endpoint->port : 0, endpoint ? std::move(endpoint->bearer) : QByteArray());
++		}, Qt::QueuedConnection);
++	});
++}
++
++void Client::postWorkspace(QString action, QString lease, std::function<void(QJsonObject)> done,
++		QString waitMode, int port, QByteArray bearer) {
++	if (!port) {
++		done({ { "error", Text("Waiting for Dictator…", "Подключаюсь к Dictator…") } });
++		return;
++	}
++	auto url = QUrl("http://127.0.0.1");
++	url.setPort(port);
++	url.setPath("/v1/telegram/workspace");
++	auto request = QNetworkRequest(url);
++	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
++	request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, false);
++	request.setTransferTimeout(15000);
++	request.setRawHeader("Authorization", "Bearer " + bearer);
++	request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
++	auto body = QJsonObject{ { "action", action }, { "lease", lease }, { "chat", _chat } };
++	if (!waitMode.isEmpty()) body.insert("wait_mode", waitMode);
++	if (action == "touch" && !_quotes.isEmpty()) {
++		body.insert("quote_id", _quotes.head().first);
++		body.insert("draft", _quotes.head().second);
++	}
++	auto reply = _network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
++	connect(reply, &QNetworkReply::finished, this, [this, reply, done = std::move(done)] {
++		reply->deleteLater();
++		auto data = QJsonDocument::fromJson(reply->readAll()).object();
++		if (reply->error() != QNetworkReply::NoError && !data.contains("error")) {
++			data.insert("error", reply->errorString());
++		}
++		if (!_quotes.isEmpty() && data.value("quote_id").toString() == _quotes.head().first) {
++			_quotes.dequeue();
++		}
++		done(std::move(data));
++	});
++}
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/dictator_client.h b/Telegram/SourceFiles/dictator/dictator_client.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..140d80bd642a7a6377756aab99deccebedb3e788
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_client.h
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <QtCore/QJsonObject>
++#include <QtCore/QQueue>
++#include <QtCore/QThreadPool>
++#include <QtNetwork/QNetworkAccessManager>
++#include <functional>
++
++namespace Dictator {
++
++class Client final : public QObject {
++public:
++	explicit Client(quint64 account);
++	~Client();
++
++	void queueQuote(QString text);
++	void workspace(QString action, QString lease, std::function<void(QJsonObject)> done, QString waitMode = {});
++
++private:
++	void postWorkspace(QString action, QString lease, std::function<void(QJsonObject)> done,
++		QString waitMode, int port, QByteArray bearer);
++	QThreadPool _discovery;
++	QString _chat;
++	QNetworkAccessManager _network;
++	QQueue<QPair<QString, QString>> _quotes;
++};
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/dictator_endpoint.cpp b/Telegram/SourceFiles/dictator/dictator_endpoint.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..bd0197f11554261c464d1da75636cc616e7c251c
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_endpoint.cpp
+@@ -0,0 +1,191 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "dictator/dictator_endpoint.h"
++
++#include <QtGui/QImage>
++#include <QtCore/QDir>
++#include <QtCore/QFile>
++#include <QtCore/QFileInfo>
++#include <QtCore/QProcess>
++#include <QtCore/QStandardPaths>
++#include <QtCore/QJsonDocument>
++#include <QtCore/QJsonObject>
++
++#ifdef Q_OS_WIN
++#include <QtGui/QGuiApplication>
++#include <QtNetwork/QNetworkAccessManager>
++#include <QtNetwork/QNetworkProxy>
++#include <QtNetwork/QNetworkRequest>
++#include <winsock2.h>
++#include <windows.h>
++#include <iphlpapi.h>
++#include <wincrypt.h>
++#endif
++
++namespace Dictator {
++#ifdef Q_OS_WIN
++namespace {
++
++QByteArray ReadSmallFile(const QString &path) {
++	QFile file(path);
++	return (file.open(QIODevice::ReadOnly) && file.size() <= 16384)
++		? file.readAll()
++		: QByteArray();
++}
++
++// The port is ephemeral. A stale endpoint after a crash must not send the
++// desktop bearer to an unrelated server that subsequently acquired that port.
++bool OwnsListener(DWORD pid, int port) {
++	auto size = DWORD(0);
++	if (GetExtendedTcpTable(nullptr, &size, FALSE, AF_INET,
++			TCP_TABLE_OWNER_PID_LISTENER, 0) != ERROR_INSUFFICIENT_BUFFER) {
++		return false;
++	}
++	auto buffer = QByteArray(size, Qt::Uninitialized);
++	const auto table = reinterpret_cast<PMIB_TCPTABLE_OWNER_PID>(buffer.data());
++	if (GetExtendedTcpTable(table, &size, FALSE, AF_INET,
++			TCP_TABLE_OWNER_PID_LISTENER, 0) != NO_ERROR) {
++		return false;
++	}
++	for (DWORD i = 0; i < table->dwNumEntries; ++i) {
++		const auto &row = table->table[i];
++		if (row.dwOwningPid == pid
++			&& ntohl(row.dwLocalAddr) == INADDR_LOOPBACK
++			&& ntohs(static_cast<u_short>(row.dwLocalPort)) == port) {
++			return true;
++		}
++	}
++	return false;
++}
++
++} // namespace
++#endif
++
++void ReportNavigation(const QString &kind, const QString &name, const QString &type) {
++#ifdef Q_OS_WIN
++	if (QGuiApplication::applicationState() != Qt::ApplicationActive) return;
++	const auto home = QDir(qEnvironmentVariable("DICTATOR_HOME",
++		QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath("DictatorLocal")));
++	const auto consent = ReadSmallFile(home.filePath("state/telegram-usage-consent"));
++	if (consent.size() != 32 || name.isEmpty()) return;
++	const auto endpoint = LocalEndpoint();
++	if (!endpoint) return;
++	static const auto manager = [] {
++		const auto result = new QNetworkAccessManager(qApp);
++		result->setProxy(QNetworkProxy::NoProxy);
++		return result;
++	}();
++	auto request = QNetworkRequest(QUrl(QString("http://127.0.0.1:%1/v1/telegram/usage").arg(endpoint->port)));
++	request.setTransferTimeout(1500);
++	request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
++	request.setAttribute(QNetworkRequest::AutoDeleteReplyOnFinishAttribute, true);
++	request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
++	request.setRawHeader("Authorization", "Bearer " + endpoint->bearer);
++	manager->post(request, QJsonDocument(QJsonObject{
++		{ "consent", QString::fromLatin1(consent) },
++		{ "kind", kind }, { "name", name.left(80) }, { "type", type },
++	}).toJson(QJsonDocument::Compact));
++#endif
++}
++
++bool IsWorkspaceSurface(quintptr window) {
++#ifdef Q_OS_WIN
++	const auto home = QDir(qEnvironmentVariable("DICTATOR_HOME",
++		QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath("DictatorLocal")));
++	const auto pid = ReadSmallFile(home.filePath("app.lock")).split('\n').value(0).trimmed().toUInt();
++	DWORD owner = 0;
++	return pid && window && GetWindowThreadProcessId(reinterpret_cast<HWND>(window), &owner) && owner == pid;
++#else
++	return false;
++#endif
++}
++
++QImage WorkspaceBackdrop(quintptr window) {
++#ifdef Q_OS_WIN
++	if (!IsWorkspaceSurface(window)) return {};
++	const auto hwnd = reinterpret_cast<HWND>(window);
++	RECT area = {};
++	if (!GetClientRect(hwnd, &area) || area.right <= 0 || area.bottom <= 0
++			|| qint64(area.right) * area.bottom > 24 * 1024 * 1024) return {};
++	BITMAPINFO info = {};
++	info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++	info.bmiHeader.biWidth = area.right;
++	info.bmiHeader.biHeight = -area.bottom;
++	info.bmiHeader.biPlanes = 1;
++	info.bmiHeader.biBitCount = 32;
++	info.bmiHeader.biCompression = BI_RGB;
++	const auto dc = CreateCompatibleDC(nullptr);
++	if (!dc) return {};
++	void *pixels = nullptr;
++	const auto bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
++	auto image = QImage();
++	if (bitmap) {
++		const auto old = SelectObject(dc, bitmap);
++		// Only capture the authenticated workspace's own composited client area.
++		if (old && old != HGDI_ERROR && PrintWindow(hwnd, dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT)) {
++			GdiFlush();
++			image = QImage(static_cast<uchar*>(pixels), area.right, area.bottom,
++				area.right * 4, QImage::Format_RGB32).copy();
++		}
++		if (old && old != HGDI_ERROR) SelectObject(dc, old);
++		DeleteObject(bitmap);
++	}
++	DeleteDC(dc);
++	return image;
++#else
++	return {};
++#endif
++}
++
++bool LaunchInstalledDesktop() {
++#ifdef Q_OS_WIN
++	const auto local = QDir(qEnvironmentVariable("LOCALAPPDATA"));
++	const auto home = local.filePath("DictatorLocal");
++	if (QDir(qEnvironmentVariable("DICTATOR_HOME", home)) != QDir(home)) return false;
++	const auto programs = QDir(QStandardPaths::writableLocation(QStandardPaths::ApplicationsLocation));
++	const auto link = QFileInfo(programs.filePath("Dictator Local.lnk"));
++	if (!link.isShortcut()) return false;
++	const auto exe = QFileInfo(link.symLinkTarget()).canonicalFilePath();
++	const auto root = QFileInfo(local.filePath("Programs/Dictator Local")).canonicalFilePath();
++	if (root.isEmpty() || !exe.startsWith(root + '/', Qt::CaseInsensitive)
++			|| !exe.endsWith("/runtime/Scripts/dictator-app.exe", Qt::CaseInsensitive)) return false;
++	return QProcess::startDetached(exe, { "--telegram-host" }, QFileInfo(exe).absolutePath());
++#else
++	return false;
++#endif
++}
++
++std::optional<Endpoint> LocalEndpoint() {
++#ifdef Q_OS_WIN
++	const auto home = QDir(qEnvironmentVariable("DICTATOR_HOME",
++		QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath("DictatorLocal")));
++	const auto port = QJsonDocument::fromJson(
++		ReadSmallFile(home.filePath("endpoint.json"))).object().value("port").toInt();
++	const auto pid = ReadSmallFile(home.filePath("app.lock")).split('\n').value(0).trimmed().toUInt();
++	if (!pid || port <= 0 || port > 65535 || !OwnsListener(pid, port)) {
++		return std::nullopt;
++	}
++	auto blob = ReadSmallFile(home.filePath("client-token.bin"));
++	if (blob.isEmpty()) {
++		return std::nullopt;
++	}
++	auto entropy = QByteArray("dictator-api-token");
++	DATA_BLOB input{ DWORD(blob.size()), reinterpret_cast<BYTE*>(blob.data()) };
++	DATA_BLOB salt{ DWORD(entropy.size()), reinterpret_cast<BYTE*>(entropy.data()) };
++	DATA_BLOB plain{};
++	if (!CryptUnprotectData(&input, nullptr, &salt, nullptr, nullptr,
++			CRYPTPROTECT_UI_FORBIDDEN, &plain)) {
++		return std::nullopt;
++	}
++	const auto token = QByteArray(reinterpret_cast<const char*>(plain.pbData), plain.cbData);
++	SecureZeroMemory(plain.pbData, plain.cbData);
++	LocalFree(plain.pbData);
++	if (token.isEmpty() || token.contains('\r') || token.contains('\n')) {
++		return std::nullopt;
++	}
++	return Endpoint{ port, token };
++#else
++	return std::nullopt;
++#endif
++}
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/dictator_endpoint.h b/Telegram/SourceFiles/dictator/dictator_endpoint.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..65349947db1e9022550b02ddc196d07bed5007c1
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_endpoint.h
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <QtCore/QByteArray>
++#include <QtCore/QString>
++#include <optional>
++
++class QImage;
++
++namespace Dictator {
++
++struct Endpoint {
++	int port = 0;
++	QByteArray bearer;
++};
++
++[[nodiscard]] std::optional<Endpoint> LocalEndpoint();
++[[nodiscard]] bool LaunchInstalledDesktop();
++[[nodiscard]] bool IsWorkspaceSurface(quintptr window);
++[[nodiscard]] QImage WorkspaceBackdrop(quintptr window);
++void ReportNavigation(const QString &kind, const QString &name, const QString &type = {});
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/dictator_panel.cpp b/Telegram/SourceFiles/dictator/dictator_panel.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8cd45c91870231923f85fe8be3fa78602fbcbbcb
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_panel.cpp
+@@ -0,0 +1,301 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "dictator/dictator_panel.h"
++
++#include "dictator/dictator_client.h"
++#include "dictator/dictator_endpoint.h"
++#include "dictator/dictator_text.h"
++
++#include <QtCore/QEvent>
++#include <QtCore/QPointer>
++#include <QtCore/QTimer>
++#include <QtCore/QUuid>
++#include <QtCore/QVariantAnimation>
++#include <QtGui/QPainter>
++#include <QtGui/QWindow>
++#include <QtWidgets/QLabel>
++#include <QtWidgets/QPushButton>
++#include <QtWidgets/QVBoxLayout>
++
++namespace Dictator {
++namespace {
++
++class MenuBackdrop final : public QWidget {
++public:
++	using QWidget::QWidget;
++	QImage frame;
++protected:
++	void paintEvent(QPaintEvent *) override {
++		QPainter p(this);
++		if (frame.isNull()) p.fillRect(rect(), palette().window());
++		else p.drawImage(rect(), frame);
++	}
++};
++
++class ChatPanel final : public Panel {
++public:
++	ChatPanel(QWidget *parent, Client &client, std::function<void()> back, std::function<void(Caption)> setCaption)
++	: Panel(parent), _client(client), _back(std::move(back)), _setCaption(std::move(setCaption)) {
++		auto layout = new QVBoxLayout(this);
++		layout->addStretch();
++		_status = new QLabel(this);
++		_status->setTextFormat(Qt::PlainText);
++		_status->setWordWrap(true);
++		_status->setAlignment(Qt::AlignCenter);
++		layout->addWidget(_status);
++		_retry = new QPushButton(Text("Reconnect", "Подключиться"), this);
++		layout->addWidget(_retry, 0, Qt::AlignCenter);
++		layout->addStretch();
++		connect(_retry, &QPushButton::clicked, this, [this] { begin(); });
++		connect(&_timer, &QTimer::timeout, this, [this] { sync(); });
++		_timer.setInterval(450);
++		_slide.setEasingCurve(QEasingCurve::InOutCubic);
++		connect(&_slide, &QVariantAnimation::valueChanged, this, [this](const QVariant &value) {
++			_progress = value.toReal();
++			place();
++		});
++	}
++
++	~ChatPanel() { release(); }
++
++	void setWorkspaceHost(QWidget *host) override {
++		_host = host;
++		// A folder strip can move the Telegram content independently of its chat column.
++		for (auto ancestor = parentWidget(); ancestor; ancestor = ancestor->parentWidget()) {
++			ancestor->installEventFilter(this);
++			if (ancestor == host) break;
++		}
++		if (isVisible() && !_locked) begin();
++	}
++	void setLocked(bool locked) override {
++		if (_locked == locked) return;
++		_locked = locked;
++		if (locked) release();
++		else if (isVisible()) begin();
++	}
++	void setLayerShown(bool shown) override {
++		if (_layerShown == shown) return;
++		_layerShown = shown;
++		if (_surface) {
++			if (shown) {
++				_backdrop->frame = WorkspaceBackdrop(_windowId);
++				_backdrop->show();
++				_backdrop->update();
++				_surface->hide();
++			} else {
++				_surface->show();
++				_surface->raise();
++				_backdrop->hide();
++				_backdrop->frame = {};
++			}
++		} else if (!shown && isVisible()) {
++			begin();
++		}
++	}
++	void returnToChat() override {
++		if (_surface) {
++			const auto lease = _lease;
++			const auto guard = QPointer<ChatPanel>(this);
++			_client.workspace("compact", lease, [guard, lease](QJsonObject data) {
++				if (guard && guard->_lease == lease && !data.contains("error")) {
++					guard->updateCaption(Caption::Telegram);
++					guard->changeMode(false, data.value("motion").toBool(true));
++				}
++			});
++		} else if (isVisible() && !_locked) {
++			begin();
++		}
++	}
++
++protected:
++	void showEvent(QShowEvent *event) override {
++		Panel::showEvent(event);
++		if (_host && !_locked) begin();
++	}
++	void hideEvent(QHideEvent *event) override {
++		release();
++		Panel::hideEvent(event);
++	}
++	void resizeEvent(QResizeEvent *event) override {
++		Panel::resizeEvent(event);
++		place();
++	}
++	void moveEvent(QMoveEvent *event) override {
++		Panel::moveEvent(event);
++		place();
++	}
++	bool eventFilter(QObject *obj, QEvent *event) override {
++		if (event->type() == QEvent::Resize || event->type() == QEvent::Move) place();
++		return Panel::eventFilter(obj, event);
++	}
++
++private:
++	void begin() {
++		if (!_lease.isEmpty() || !_host || _locked || _layerShown) return;
++		_lease = QUuid::createUuid().toString(QUuid::Id128);
++		_attempts = 0;
++		_status->setText(Text("Opening Dictator…", "Открываю Dictator…"));
++		_status->show();
++		_retry->hide();
++		if (!LocalEndpoint()) (void)LaunchInstalledDesktop();
++		_timer.start();
++		sync();
++	}
++
++	void sync() {
++		if (_waiting || _lease.isEmpty()) return;
++		_waiting = true;
++		const auto lease = _lease;
++		const auto guard = QPointer<ChatPanel>(this);
++		const auto waitMode = (_surface && _live) ? (_full ? "full" : "compact") : "";
++		_client.workspace(_surface ? "touch" : "inline", lease, [guard, lease](QJsonObject data) {
++			if (!guard || guard->_lease != lease) return;
++			guard->_waiting = false;
++			if (data.contains("error")) {
++				if (!guard->_surface && ++guard->_attempts < 25) {
++					guard->_timer.setInterval(1000);
++				} else {
++					guard->fail(data.value("error").toString());
++				}
++				return;
++			}
++			if (!guard->_surface) {
++				guard->_live = data.value("liveLayout").toBool();
++				guard->mount(data.value("window").toString().toULongLong());
++			} else if (data.value("back").toBool()) {
++				guard->release();
++				guard->_back();
++			} else {
++				const auto full = data.value("mode").toString() == "full";
++				guard->updateCaption(!full ? Caption::Telegram : data.value("night").toBool() ? Caption::Dark : Caption::Light);
++				guard->changeMode(full, data.value("motion").toBool(true));
++				if (guard->_live) QTimer::singleShot(0, guard, [guard] { if (guard) guard->sync(); });
++			}
++		}, waitMode);
++	}
++
++	void mount(quintptr id) {
++		if (!IsWorkspaceSurface(id) || !(_foreign = QWindow::fromWinId(WId(id)))) {
++			fail(Text("Could not open the chat.", "Не удалось открыть чат."));
++			return;
++		}
++		_windowId = id;
++		_backdrop = new MenuBackdrop(_host);
++		_backdrop->setObjectName("dictatorMenuBackdrop");
++		_backdrop->setAttribute(Qt::WA_TransparentForMouseEvents);
++		_backdrop->hide();
++		_surface = new QWidget(_host);
++		_surface->setObjectName("dictatorWorkspace");
++		auto layout = new QVBoxLayout(_surface);
++		layout->setContentsMargins(0, 0, 0, 0);
++		layout->setSpacing(0);
++		auto container = QWidget::createWindowContainer(_foreign, _surface);
++		container->setFocusPolicy(Qt::StrongFocus);
++		layout->addWidget(container, 1);
++		place();
++		_status->hide();
++		_surface->setVisible(!_layerShown);
++		if (!_layerShown) _surface->raise();
++		_foreign->setVisible(!_layerShown);
++		if (_live) _timer.stop();
++		else _timer.setInterval(450);
++		sync();
++	}
++
++	void updateCaption(Caption next) {
++		if (_caption == next) return;
++		_caption = next;
++		if (_setCaption) _setCaption(next);
++	}
++
++	void changeMode(bool full, bool motion) {
++		if (_full == full) return;
++		_full = full;
++		_slide.stop();
++		const auto target = full ? 1. : 0.;
++		if (!motion || qFuzzyCompare(_progress + 1., target + 1.)) {
++			_progress = target;
++			place();
++			return;
++		}
++		_slide.setDuration(qMax(1, qRound(280 * qAbs(target - _progress))));
++		_slide.setStartValue(_progress);
++		_slide.setEndValue(target);
++		_slide.start();
++	}
++
++	void place() {
++		if (!_surface || !_host) return;
++		const auto compact = QRect(mapTo(_host, QPoint()), size());
++		const auto full = _host->rect();
++		const auto blend = [this](QPoint a, QPoint b) { return a + (b - a) * _progress; };
++		const auto box = QRect(blend(compact.topLeft(), full.topLeft()),
++			blend(compact.bottomRight(), full.bottomRight()));
++		if (_surface->geometry() != box) _surface->setGeometry(box);
++		if (_backdrop->geometry() != box) _backdrop->setGeometry(box);
++	}
++
++	void fail(const QString &reason) {
++		release();
++		_status->setText(reason);
++		_status->show();
++		_retry->show();
++	}
++
++	void release() {
++		_timer.stop();
++		updateCaption(Caption::Telegram);
++		_slide.stop();
++		_progress = 0.;
++		_live = _waiting = _full = false;
++		if (_backdrop) {
++			_backdrop->hide();
++			_backdrop->frame = {};
++			_backdrop->deleteLater();
++			_backdrop = nullptr;
++		}
++		_windowId = 0;
++		if (_foreign) {
++			_foreign->hide();
++			_foreign->setParent(nullptr);
++			_foreign->deleteLater();
++			_foreign = nullptr;
++		}
++		if (_surface) {
++			_surface->hide();
++			_surface->deleteLater();
++			_surface = nullptr;
++		}
++		if (!_lease.isEmpty()) {
++			const auto closing = _lease;
++			_lease.clear();
++			_client.workspace("close", closing, [](QJsonObject) {});
++		}
++	}
++
++	Client &_client;
++	std::function<void()> _back;
++	std::function<void(Caption)> _setCaption;
++	Caption _caption = Caption::Telegram;
++	QPointer<QWidget> _host, _surface;
++	QPointer<QWindow> _foreign;
++	QPointer<MenuBackdrop> _backdrop;
++	quintptr _windowId = 0;
++	QVariantAnimation _slide;
++	qreal _progress = 0.;
++	bool _live = false;
++	bool _layerShown = false;
++	QPushButton *_retry = nullptr;
++	QLabel *_status = nullptr;
++	QTimer _timer;
++	QString _lease;
++	int _attempts = 0;
++	bool _full = false, _locked = false, _waiting = false;
++};
++
++} // namespace
++
++Panel *CreatePanel(QWidget *parent, Client &client, std::function<void()> back, std::function<void(Caption)> setCaption) {
++	return new ChatPanel(parent, client, std::move(back), std::move(setCaption));
++}
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/dictator_panel.h b/Telegram/SourceFiles/dictator/dictator_panel.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..496ef68e07f576091233f5004445cf3d39b617a8
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_panel.h
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <QtWidgets/QWidget>
++#include <functional>
++
++namespace Dictator {
++class Client;
++enum class Caption { Telegram, Light, Dark };
++
++class Panel : public QWidget {
++public:
++	using QWidget::QWidget;
++	virtual void setWorkspaceHost(QWidget *host) = 0;
++	virtual void setLocked(bool locked) = 0;
++	virtual void setLayerShown(bool shown) = 0;
++	virtual void returnToChat() = 0;
++};
++
++[[nodiscard]] Panel *CreatePanel(QWidget *parent, Client &client, std::function<void()> back,
++	std::function<void(Caption)> setCaption = {});
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/dictator_section.cpp b/Telegram/SourceFiles/dictator/dictator_section.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..272f0f916c399b31b97acadc1a13edb0d6c47718
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_section.cpp
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "dictator/dictator_section.h"
++
++#include "dictator/dictator_client.h"
++#include "dictator/dictator_text.h"
++#include "dictator/dictator_panel.h"
++#include "lang/lang_keys.h"
++#include "ui/widgets/rp_window.h"
++#include "ui/style/style_core_palette.h"
++#include "styles/style_widgets.h"
++#include <QtCore/QPointer>
++#include "main/main_session.h"
++#include "mainwindow.h"
++#include "core/application.h"
++#include "window/section_widget.h"
++#include "window/window_session_controller.h"
++#include <QtWidgets/QVBoxLayout>
++
++namespace Dictator {
++namespace {
++
++// The title widget holds references to the style and its palette-backed icons.
++struct WorkspaceCaption {
++	style::palette palette;
++	style::WindowTitle style = st::defaultWindowTitle;
++
++	explicit WorkspaceCaption(bool dark) {
++		const auto bg = QColor(dark ? "#19222d" : "#ffffff");
++		const auto fg = QColor(dark ? "#afbfce" : "#64646b");
++		const auto hover = QColor(dark ? "#273848" : "#f0f1f3");
++		for (const auto name : { "titleBg", "titleBgActive", "titleButtonBg", "titleButtonBgActive",
++				"titleButtonCloseBg", "titleButtonCloseBgActive" }) {
++			palette.setColor(QLatin1String(name), bg);
++		}
++		for (const auto name : { "titleFg", "titleFgActive", "titleButtonFg", "titleButtonFgActive",
++				"titleButtonFgOver", "titleButtonFgActiveOver", "titleButtonCloseFg", "titleButtonCloseFgActive" }) {
++			palette.setColor(QLatin1String(name), fg);
++		}
++		for (const auto name : { "titleButtonBgOver", "titleButtonBgActiveOver" }) {
++			palette.setColor(QLatin1String(name), hover);
++		}
++		palette.finalize();
++		for (auto color : { &style.bg, &style.bgActive, &style.fg, &style.fgActive }) {
++			*color = (*color)[palette].clone();
++		}
++		for (auto icon : { &style.minimize.icon, &style.minimize.iconOver, &style.minimizeIconActive,
++				&style.minimizeIconActiveOver, &style.maximize.icon, &style.maximize.iconOver,
++				&style.maximizeIconActive, &style.maximizeIconActiveOver, &style.restoreIcon,
++				&style.restoreIconOver, &style.restoreIconActive, &style.restoreIconActiveOver,
++				&style.close.icon, &style.close.iconOver, &style.closeIconActive, &style.closeIconActiveOver }) {
++			*icon = icon->withPalette(palette);
++		}
++	}
++};
++
++void SetCaption(Ui::RpWindow *window, Caption caption) {
++	if (!window) return;
++	if (caption == Caption::Telegram) {
++		window->setTitleStyle(st::defaultWindowTitle);
++	} else {
++		static const WorkspaceCaption light(false), dark(true);
++		window->setTitleStyle((caption == Caption::Dark ? dark : light).style);
++	}
++}
++
++class Memento final : public Window::SectionMemento {
++public:
++	object_ptr<Window::SectionWidget> createWidget(QWidget *parent,
++		not_null<Window::SessionController*> controller, Window::Column column,
++		const QRect &geometry) override;
++};
++
++class Section final : public Window::SectionWidget {
++public:
++	Section(QWidget *parent, not_null<Window::SessionController*> controller)
++	: SectionWidget(parent, controller)
++	, _panel(CreatePanel(this, controller->session().dictatorClient(), [=] {
++		controller->showBackFromStack();
++	}, [root = QPointer<Ui::RpWindow>(dynamic_cast<Ui::RpWindow*>(parent->window()))](Caption caption) {
++		SetCaption(root, caption);
++	})) {
++		const auto layout = new QVBoxLayout(this);
++		layout->setContentsMargins(0, 0, 0, 0);
++		layout->addWidget(_panel);
++		const auto window = controller->widget();
++		_panel->setWorkspaceHost(window->bodyWidget());
++		window->ui_layerShownValue() | rpl::on_next([this](bool shown) {
++			_panel->setLayerShown(shown);
++		}, lifetime());
++		auto updateLock = [this](bool) {
++			_panel->setLocked(Core::App().passcodeLocked() || Core::App().screenIsLocked());
++		};
++		Core::App().passcodeLockValue() | rpl::on_next(updateLock, lifetime());
++		Core::App().screenIsLockedValue() | rpl::on_next(updateLock, lifetime());
++	}
++
++	bool showInternal(not_null<Window::SectionMemento*> memento,
++			const Window::SectionShow &params) override {
++		if (!dynamic_cast<Memento*>(memento.get())) return false;
++		_panel->returnToChat();
++		return true;
++	}
++	std::shared_ptr<Window::SectionMemento> createMemento() override {
++		return std::make_shared<Memento>();
++	}
++	bool floatPlayerHandleWheelEvent(QEvent *event) override { return false; }
++	QRect floatPlayerAvailableRect() override { return mapToGlobal(_panel->geometry()); }
++
++protected:
++	void doSetInnerFocus() override { _panel->setFocus(); }
++
++private:
++	Panel *_panel;
++};
++
++object_ptr<Window::SectionWidget> Memento::createWidget(QWidget *parent,
++		not_null<Window::SessionController*> controller, Window::Column column,
++		const QRect &geometry) {
++	auto result = object_ptr<Section>(parent, controller);
++	result->setGeometry(geometry);
++	return result;
++}
++
++} // namespace
++
++QString Text(const char *english, const char *russian) {
++	return QString::fromUtf8(Lang::Id().startsWith(u"ru"_q) ? russian : english);
++}
++
++QString AskLabel() {
++	return Text("Ask Dictator", "Спросить Dictator");
++}
++
++void Show(not_null<Window::SessionController*> controller, QString quote) {
++	if (!quote.trimmed().isEmpty()) {
++		controller->session().dictatorClient().queueQuote(
++			QStringLiteral("> ") + quote.replace('\n', QStringLiteral("\n> ")) + QStringLiteral("\n\n"));
++	}
++	controller->showSection(std::make_shared<Memento>());
++}
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/dictator_section.h b/Telegram/SourceFiles/dictator/dictator_section.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..665e93b6590ba855af0bb8d264135c7ff0b9260e
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_section.h
+@@ -0,0 +1,11 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include "window/section_memento.h"
++
++namespace Dictator {
++
++void Show(not_null<Window::SessionController*> controller, QString quote = {});
++[[nodiscard]] QString AskLabel();
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/dictator_text.h b/Telegram/SourceFiles/dictator/dictator_text.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3821f300ac843057c947a60867b14aff519f752
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/dictator_text.h
+@@ -0,0 +1,10 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <QtCore/QString>
++
++namespace Dictator {
++
++[[nodiscard]] QString Text(const char *english, const char *russian);
++
++} // namespace Dictator
+diff --git a/Telegram/SourceFiles/dictator/tests/CMakeLists.txt b/Telegram/SourceFiles/dictator/tests/CMakeLists.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..b606a32582d8550e374fafde38df1b69b4c90a94
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/tests/CMakeLists.txt
+@@ -0,0 +1,14 @@
++cmake_minimum_required(VERSION 3.24)
++project(DictatorPanelSmoke LANGUAGES CXX)
++
++find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets Network)
++set(src "${CMAKE_CURRENT_LIST_DIR}/../..")
++add_executable(dictator-panel-smoke
++    panel_smoke.cpp
++    "${src}/dictator/dictator_client.cpp"
++    "${src}/dictator/dictator_endpoint.cpp"
++    "${src}/dictator/dictator_panel.cpp")
++target_compile_features(dictator-panel-smoke PRIVATE cxx_std_20)
++target_compile_options(dictator-panel-smoke PRIVATE "$<$<CXX_COMPILER_ID:MSVC>:/utf-8;/Zc:__cplusplus>")
++target_include_directories(dictator-panel-smoke PRIVATE "${src}")
++target_link_libraries(dictator-panel-smoke PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network crypt32 dnsapi iphlpapi ws2_32)
+diff --git a/Telegram/SourceFiles/dictator/tests/panel_smoke.cpp b/Telegram/SourceFiles/dictator/tests/panel_smoke.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f94561db29a4602fa241999b7b130f1209f217d
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/tests/panel_smoke.cpp
+@@ -0,0 +1,131 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "dictator/dictator_client.h"
++#include "dictator/dictator_panel.h"
++#include "dictator/dictator_text.h"
++
++#include <QtCore/QDir>
++#include <QtCore/QElapsedTimer>
++#include <QtCore/QFile>
++#include <QtCore/QThread>
++#include <QtWidgets/QApplication>
++#include <QtWidgets/QPushButton>
++#include <cstdio>
++#include <set>
++#include <stdexcept>
++
++namespace Dictator {
++QString Text(const char *english, const char*) { return QString::fromUtf8(english); }
++}
++
++namespace {
++void Check(bool ok, const char *what) { if (!ok) throw std::runtime_error(what); }
++template <typename Condition>
++void Until(Condition condition, const char *what) {
++	QElapsedTimer timer;
++	timer.start();
++	while (!condition() && timer.elapsed() < 9000) {
++		QApplication::processEvents();
++		QThread::msleep(8);
++	}
++	Check(condition(), what);
++}
++}
++
++int main(int argc, char **argv) {
++	QApplication app(argc, argv);
++	try {
++		Check(!qgetenv("DICTATOR_SMOKE_HOME").isEmpty() && qgetenv("DICTATOR_SMOKE_HOME") == qgetenv("DICTATOR_HOME"), "isolated profile");
++		const QDir dir(qEnvironmentVariable("DICTATOR_HOME"));
++		auto signal = [&](QString name) {
++			QFile marker(dir.filePath(name));
++			Check(marker.open(QIODevice::WriteOnly), "signal");
++		};
++		Dictator::Client client(0x1a), second(0x2b);
++		bool rejected = false;
++		client.workspace("inline", QString(32, '0'), [&](QJsonObject data) { rejected = data.contains("error"); });
++		Until([&] { return rejected; }, "wrong owner rejected");
++		QFile lock(dir.filePath("app.lock"));
++		Check(lock.open(QIODevice::WriteOnly | QIODevice::Truncate), "test lock");
++		lock.write(qgetenv("DICTATOR_SMOKE_PID") + "\n");
++		lock.close();
++
++		QWidget host;
++		host.move(-10000, 0);
++		host.resize(1000, 650);
++		QWidget content(&host);
++		content.setGeometry(72, 0, 928, 650); // Telegram's folder strip sits outside MainWidget.
++		QWidget section(&content);
++		section.setGeometry(198, 0, 730, 650);
++		host.show();
++		bool back = false;
++		auto caption = Dictator::Caption::Telegram;
++		std::unique_ptr<Dictator::Panel> panel(Dictator::CreatePanel(&section, client, [&] { back = true; },
++			[&](Dictator::Caption value) { caption = value; }));
++		panel->setWorkspaceHost(&host);
++		panel->setGeometry(section.rect());
++		client.queueQuote("> fixture quote");
++		panel->show();
++		Until([&] { return QFile::exists(dir.filePath("compact-ready")); }, "real compact chat mounted");
++		auto surface = host.findChild<QWidget*>("dictatorWorkspace");
++		const auto compact = [&] { return QRect(panel->mapTo(&host, QPoint()), panel->size()); };
++		Check(surface && surface->geometry() == compact(), "compact starts after folders and dialogs");
++		content.move(90, 0);
++		Check(surface->geometry() == compact(), "compact follows the folder strip");
++		section.move(180, 0);
++		Check(surface->geometry() == compact(), "compact follows the dialog column");
++
++		const auto animated = !qEnvironmentVariableIsSet("DICTATOR_SMOKE_REDUCED_MOTION");
++		auto transition = [&](bool full) {
++			std::set<int> intermediate;
++			Until([&] {
++				const auto x = surface->x();
++				if (x > 0 && x < compact().x()) intermediate.insert(x);
++				return surface->geometry() == (full ? host.rect() : compact());
++			}, "mode reaches its destination");
++			Check(animated ? intermediate.size() >= 3 : intermediate.empty(), "intermediate transition frames");
++		};
++		for (int i = 0; i != 2; ++i) {
++			signal("expand-" + QString::number(i));
++			transition(true);
++			Check(caption == Dictator::Caption::Light, "caption matches the light workspace");
++			Check(surface->findChildren<QPushButton*>().isEmpty(), "no external toolbar");
++			Check(surface->childrenRect() == surface->rect(), "workspace fills host from top to bottom");
++			host.resize(host.width()+20, 660);
++			Check(surface->geometry() == host.rect(), "full follows resized host");
++			Until([&] { return QFile::exists(dir.filePath("edge-" + QString::number(i))); }, "native workspace covers the folder strip");
++			if (i == 0) {
++				panel->setLayerShown(true);
++				const auto backdrop = host.findChild<QWidget*>("dictatorMenuBackdrop");
++				Check(backdrop && backdrop->isVisible() && !surface->isVisible(), "menu uses a non-interactive backdrop");
++				const auto pixels = backdrop->grab().toImage();
++				const auto marker = pixels.pixelColor(qRound(44 * pixels.devicePixelRatio()), qRound(40 * pixels.devicePixelRatio()));
++				Check(marker.red() > 210 && marker.green() < 85 && marker.blue() > 130, "menu backdrop includes actual chat pixels");
++				signal("menu-open");
++				Until([&] { return QFile::exists(dir.filePath("menu-clear")); }, "Telegram menu unobstructed");
++				panel->setLayerShown(false);
++				Check(!backdrop->isVisible(), "discard backdrop when menu closes");
++				Check(surface->isVisible() && surface->geometry() == host.rect(), "full workspace restored after menu");
++			}
++			signal("collapse-" + QString::number(i));
++			transition(false);
++			Check(caption == Dictator::Caption::Telegram, "Telegram caption restored");
++			Until([&] { return QFile::exists(dir.filePath("returned-" + QString::number(i))); }, "real composer retained");
++		}
++		panel->setLocked(true);
++		Until([&] { return QFile::exists(dir.filePath("released")); }, "lock releases workspace");
++		panel->setLocked(false);
++		Until([&] { return QFile::exists(dir.filePath("reopened")); }, "unlock restores chat");
++		signal("go-back");
++		Until([&] { return back; }, "return to Telegram navigation");
++		panel.reset(Dictator::CreatePanel(&host, second, [] {}));
++		panel->setWorkspaceHost(&host);
++		panel->show();
++		Until([&] { return QFile::exists(dir.filePath("second-account")); }, "separate account chat");
++		panel.reset();
++		Until([&] { return QFile::exists(dir.filePath("finished")); }, "final release");
++		return 0;
++	} catch (const std::exception &e) {
++		std::fprintf(stderr, "FAIL: %s\n", e.what());
++		return 1;
++	}
++}
+diff --git a/Telegram/SourceFiles/dictator/tests/serve_smoke.py b/Telegram/SourceFiles/dictator/tests/serve_smoke.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..117583ad8c5adc72c5aa4843ab29cc8860b022ab
+--- /dev/null
++++ b/Telegram/SourceFiles/dictator/tests/serve_smoke.py
+@@ -0,0 +1,161 @@
++"""Run the compiled Qt panel against an isolated Dictator Local HTTP server."""
++import asyncio
++import ctypes
++import os
++import sys
++import tempfile
++from pathlib import Path
++
++from dictator.api.server import ClientAPI
++
++
++async def run(binary):
++    with tempfile.TemporaryDirectory(prefix="dictator-telegram-test-") as tmp:
++        from PySide6.QtCore import QSettings
++        from PySide6.QtWidgets import QApplication, QFrame
++        from dictator.app import pages, theme
++        from dictator.app.bridge import Bridge
++        from dictator.app.window import MainWindow
++        from dictator.app.wiring import build_harness
++        from ctypes import windll, wintypes
++
++        app = QApplication.instance() or QApplication([])
++        os.environ["DICTATOR_HOME"] = tmp
++        theme.QSettings = lambda *_: QSettings(str(Path(tmp) / "theme.ini"), QSettings.Format.IniFormat)
++        reduced = bool(os.getenv("DICTATOR_SMOKE_REDUCED_MOTION"))
++        theme.reduced_motion = lambda: reduced
++        theme.apply(app)
++        gui = build_harness(headless=True)
++        gui.config_store.set(provider="custom", model="gpt-6.1-terra")
++        pages.register(gui)
++        main = MainWindow(gui, Bridge(gui))
++        root = Path(tmp)
++        fixture = root / "attachment.txt"
++        fixture.write_text("sample", encoding="utf8")
++        widget = None
++        round_trips = 0
++        started = False
++        returned = -1
++
++        ws = main.telegram_workspace
++        # A known pixel in the real foreign process distinguishes the chat from a blank host.
++        badge = QFrame(main)
++        badge.setGeometry(28, 28, 36, 24)
++        badge.setStyleSheet("background-color: #f32aab;")
++        lifecycle = []
++
++        async def workspace(action, lease, chat, draft, quote_id=None, wait_mode=None):
++            result = await ws.handle(action, lease, chat, draft, quote_id, wait_mode)
++            if action in ("inline", "close"):
++                lifecycle.append((action, chat, lease[:6], sorted(result)))
++            if action == "close" and "draft" in result:
++                (root / ("finished" if chat.endswith("2b") else "released")).touch()
++            return result
++
++        def exercise():
++            nonlocal widget, round_trips, started, returned
++            if ws.surface and (root / "menu-open").exists() and not (root / "menu-clear").exists():
++                if not windll.user32.IsWindowVisible(wintypes.HWND(int(main.winId()))):
++                    (root / "menu-clear").touch()
++                return
++            if not ws.surface or not ws.surface.isVisible() or not ws.layout_reply:
++                return
++            chat = ws.chat
++            surface = ws.surface
++            get_parent = windll.user32.GetParent
++            get_parent.argtypes, get_parent.restype = [wintypes.HWND], wintypes.HWND
++            foreign_parent = get_parent(int(surface.winId()))
++            if not foreign_parent:
++                return  # The host detaches the surface before its close request arrives.
++            owner = wintypes.DWORD()
++            windll.user32.GetWindowThreadProcessId(wintypes.HWND(foreign_parent), ctypes.byref(owner))
++            if owner.value != child.pid:
++                return  # The mount and teardown briefly have a backend-owned parent.
++            desktop = wintypes.HWND(int(main.winId()))
++            assert windll.user32.IsChild(wintypes.HWND(int(surface.winId())), desktop)
++            if not windll.user32.IsWindowVisible(desktop):
++                return  # Wait for the actual visible frame before driving its controls.
++            page = main.pages[chat]
++            if chat.endswith("2b"):
++                assert ws.compact and page is not widget and not page.input.toPlainText() and not page.attachments
++                (root / "second-account").touch()
++                return
++            if not started:
++                assert ws.compact and main.rail.isHidden()
++                widgets = {name: getattr(page, name).isVisible() for name in ("input", "model_button", "effort_button", "view", "bar")}
++                assert all(widgets.values()), (widgets, main.isVisible(), main.stack.currentWidget() is main.holders[chat], page.isVisible(), main.centralWidget().isVisible())
++                assert page.voice and page.attach_action.isEnabled()
++                assert page.input.toPlainText() == "> fixture quote"
++                ws.command("touch", ws.lease, chat, "> fixture quote", ws.quotes[-1])
++                assert page.input.toPlainText() == "> fixture quote"
++                widget = page
++                page.input.setPlainText("retained draft")
++                page.add_files([str(fixture)])
++                started = True
++                (root / "compact-ready").touch()
++            assert widget is page and page.input.toPlainText() == "retained draft"
++            assert len(page.attachments) == 1
++            if ws.rail_moving:
++                return
++            if not ws.compact:
++                api32 = windll.user32
++                api32.GetAncestor.argtypes, api32.GetAncestor.restype = [wintypes.HWND, wintypes.UINT], wintypes.HWND
++                host = wintypes.HWND(api32.GetAncestor(desktop, 2))  # GA_ROOT
++                client, actual, origin = wintypes.RECT(), wintypes.RECT(), wintypes.POINT()
++                assert api32.GetClientRect(host, ctypes.byref(client)) and api32.ClientToScreen(host, ctypes.byref(origin))
++                assert api32.GetWindowRect(desktop, ctypes.byref(actual))
++                if actual.left == origin.x and actual.right == origin.x + client.right:
++                    badge.show()
++                    badge.raise_()
++                    badge.repaint()
++                    (root / f"edge-{round_trips - 1}").touch()
++            if ws.compact:
++                assert main.stack.currentWidget() is main.holders[chat] and main.rail.isHidden()
++                if (root / "released").exists():
++                    (root / "reopened").touch()
++                if (root / "go-back").exists():
++                    ws.controls[0].click()
++                elif returned < round_trips - 1:
++                    returned += 1
++                    (root / f"returned-{returned}").touch()
++                elif round_trips < 2 and (root / f"expand-{round_trips}").exists():
++                    ws.controls[1].click()
++                    if round_trips == 1:
++                        main.show_page("appearance")
++                    round_trips += 1
++            elif (root / f"collapse-{round_trips-1}").exists():
++                button, = [b for b in ws.return_buttons if b.isVisible()]
++                assert main.rail.isAncestorOf(button) and not main.rail.isHidden()
++                button.click()
++        gui.components["telegram_workspace"] = workspace
++        api = ClientAPI(gui)
++        await api.start()
++        try:
++            (root / "app.lock").write_text("0\n", encoding="ascii")
++            env = {**os.environ, "DICTATOR_HOME": tmp, "DICTATOR_SMOKE_HOME": tmp,
++                   "DICTATOR_SMOKE_PID": str(os.getpid()), "QT_QPA_PLATFORM": "windows"}
++            env.update(QT_WIDGETS_RHI="1", QT_WIDGETS_RHI_BACKEND="d3d11")
++            child = await asyncio.create_subprocess_exec(str(binary), env=env)
++            try:
++                async def run_gui():
++                    while child.returncode is None:
++                        app.processEvents()
++                        exercise()
++                        await asyncio.sleep(.01)
++                    return child.returncode
++                result = await asyncio.wait_for(run_gui(), timeout=55)
++            finally:
++                if child.returncode is None:
++                    child.kill()
++                    await child.wait()
++            if result:
++                raise RuntimeError(f"Panel smoke exited with status 0x{result & 0xffffffff:08X}")
++            assert round_trips == 2 and ws.surface is None, (round_trips, ws.chat, lifecycle)
++            print("PASS: compact and full share the real chat, draft and attachment; quote retry, "
++                  "native left and right edges, unobstructed Telegram menus, resize, lock and account change")
++        finally:
++            await api.stop()
++
++
++if __name__ == "__main__":
++    asyncio.run(run(Path(sys.argv[1]).resolve(strict=True)))
+diff --git a/Telegram/SourceFiles/history/history_inner_widget.cpp b/Telegram/SourceFiles/history/history_inner_widget.cpp
+index 7d2ccd46053323bb5f8057a5d8ca70c82dd4b67f..906ca1f8d8417a42aa394a2d9f7126145998c392 100644
+--- a/Telegram/SourceFiles/history/history_inner_widget.cpp
++++ b/Telegram/SourceFiles/history/history_inner_widget.cpp
+@@ -97,6 +97,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_app_config.h"
+ #include "main/main_session.h"
++#include "dictator/dictator_section.h"
+ #include "main/main_session_settings.h"
+ #include "mainwidget.h"
+ #include "media/player/media_player_instance.h"
+@@ -3041,6 +3042,24 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 		return;
+ 	}
+ 	const auto controller = _controller;
++#ifdef Q_OS_WIN
++	const auto addDictator = [&](HistoryItem *item, bool selection) {
++		if (!item || item->isService() || !item->allowsForward() || IsAnchoredEphemeral(item)
++				|| hasCopyRestriction(item) || item->originalText().text.isEmpty()) {
++			return;
++		}
++		const auto id = item->fullId();
++		_menu->addAction(Dictator::AskLabel(), [=] {
++			const auto current = session->data().message(id);
++			if (!current || !current->allowsForward() || IsAnchoredEphemeral(current)
++					|| hasCopyRestriction(current) || (selection && hasCopyRestrictionForSelected())) {
++				return;
++			}
++			const auto text = selection ? getSelectedText().rich.text : current->originalText().text;
++			if (!text.isEmpty()) Dictator::Show(controller, text);
++		}, &st::menuIconChatBubble);
++	};
++#endif
+ 	const auto canViewMessageStats = [&](HistoryItem *item) {
+ 		if (!item
+ 			|| item->isService()
+@@ -3478,6 +3497,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 			const auto selectedText = getSelectedText();
+ 			if (!hasCopyRestrictionForSelected()
+ 				&& !selectedText.empty()) {
++#ifdef Q_OS_WIN
++				if (isUponSelected == 1) addDictator(item, true);
++#endif
+ 				_menu->addAction(
+ 					(isUponSelected > 1
+ 						? tr::lng_context_copy_selected_items(tr::now)
+@@ -3645,6 +3667,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 			addReplyAction(item);
+ 				const auto selectedText = getSelectedText();
+ 			if (!hasCopyRestrictionForSelected() && !selectedText.empty()) {
++#ifdef Q_OS_WIN
++				if (isUponSelected == 1) addDictator(item, true);
++#endif
+ 				_menu->addAction(
+ 					((isUponSelected > 1)
+ 						? tr::lng_context_copy_selected_items(tr::now)
+@@ -3758,6 +3783,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
+ 					const auto hasRestriction = hasCopyRestriction(item);
+ 					if (!hasRestriction
+ 						&& (view->hasVisibleText() || mediaHasTextForCopy)) {
++#ifdef Q_OS_WIN
++						addDictator(item, false);
++#endif
+ 						_menu->addAction(
+ 							tr::lng_context_copy_text(tr::now),
+ 							[=] { copyContextText(itemId); },
+diff --git a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+index f9e661dd3ef4cc4832beaaab50b55d4a9693e4ee..9f2ada5eea68b490ff3817300fc2bc11057f5fa4 100644
+--- a/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
++++ b/Telegram/SourceFiles/history/view/history_view_context_menu.cpp
+@@ -76,6 +76,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "lang/lang_keys.h"
+ #include "main/main_app_config.h"
+ #include "main/main_session.h"
++#include "dictator/dictator_section.h"
+ #include "main/main_session_settings.h"
+ #include "media/audio/media_audio.h"
+ #include "media/player/media_player_instance.h"
+@@ -1903,6 +1904,23 @@ void FillContextMenuItems(
+ 		}
+ 	}
+ 	AddTodoListAction(result, request, list);
++#ifdef Q_OS_WIN
++	if (item && item->allowsForward() && !IsAnchoredEphemeral(item)
++		&& !item->isService() && !list->hasCopyRestriction(item) && !item->originalText().text.isEmpty()
++		&& request.selectedItems.empty() && !list->hasCopyRestrictionForSelected()) {
++		const auto selected = request.overSelection || list->hasWidgetSelection(item);
++		const auto owner = &item->history()->owner();
++		result->addAction(Dictator::AskLabel(), [=] {
++			const auto current = owner->message(itemId);
++			if (!current || !current->allowsForward() || IsAnchoredEphemeral(current)
++				|| list->hasCopyRestriction(current) || (selected && list->hasCopyRestrictionForSelected())) {
++				return;
++			}
++			const auto text = selected ? list->getSelectedText().rich.text : current->originalText().text;
++			if (!text.isEmpty()) Dictator::Show(list->controller(), text);
++		}, &st::menuIconChatBubble);
++	}
++#endif
+ 
+ 	if ((request.overSelection || (item && list->hasWidgetSelection(item)))
+ 		&& !list->hasCopyRestrictionForSelected()
+diff --git a/Telegram/SourceFiles/main/main_session.cpp b/Telegram/SourceFiles/main/main_session.cpp
+index dc16da99d5c3e5800158b86913a0017f8e1c6187..951dd606800ba6d45873beb4cc19fe6d7e0dc294 100644
+--- a/Telegram/SourceFiles/main/main_session.cpp
++++ b/Telegram/SourceFiles/main/main_session.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "main/main_session.h"
++#include "dictator/dictator_client.h"
+ 
+ #include "api/api_peer_colors.h"
+ #include "api/api_updates.h"
+@@ -403,6 +404,13 @@ bool Session::isTestMode() const {
+ 	return mtp().isTestMode();
+ }
+ 
++Dictator::Client &Session::dictatorClient() {
++	if (!_dictatorClient) {
++		_dictatorClient = std::make_unique<Dictator::Client>(uniqueId());
++	}
++	return *_dictatorClient;
++}
++
+ uint64 Session::uniqueId() const {
+ 	// See also Account::willHaveSessionUniqueId.
+ 	return userId().bare
+diff --git a/Telegram/SourceFiles/main/main_session.h b/Telegram/SourceFiles/main/main_session.h
+index 3d045ca6b5d95658c34c4a7f9070ab3ee9f79a34..3cdda2b09180e365912b3261a93a15895fc5272f 100644
+--- a/Telegram/SourceFiles/main/main_session.h
++++ b/Telegram/SourceFiles/main/main_session.h
+@@ -23,6 +23,10 @@ class Instance;
+ struct ConfigFields;
+ } // namespace MTP
+ 
++namespace Dictator {
++class Client;
++} // namespace Dictator
++
+ namespace Support {
+ class Helper;
+ class Templates;
+@@ -137,6 +141,7 @@ public:
+ 	[[nodiscard]] bool premiumBadgesShown() const;
+ 	[[nodiscard]] bool premiumCanBuy() const;
+ 
++	[[nodiscard]] Dictator::Client &dictatorClient();
+ 	[[nodiscard]] bool isTestMode() const;
+ 	[[nodiscard]] uint64 uniqueId() const; // userId() with TestDC shift.
+ 	[[nodiscard]] UserId userId() const;
+@@ -383,6 +388,7 @@ private:
+ 	QByteArray _tmpPassword;
+ 	TimeId _tmpPasswordValidUntil = 0;
+ 
++	std::unique_ptr<Dictator::Client> _dictatorClient;
+ 	rpl::lifetime _lifetime;
+ 
+ };
+diff --git a/Telegram/SourceFiles/platform/win/windows_app_user_model_id.cpp b/Telegram/SourceFiles/platform/win/windows_app_user_model_id.cpp
+index 3d051f4ce0afcf33207141b0d0355f1accee7ba7..9c02d2aad28ec6294e557f07688bce0736c27c8d 100644
+--- a/Telegram/SourceFiles/platform/win/windows_app_user_model_id.cpp
++++ b/Telegram/SourceFiles/platform/win/windows_app_user_model_id.cpp
+@@ -28,7 +28,7 @@ const PROPERTYKEY pkey_AppUserModel_ToastActivator = { { 0x9F4C2855, 0x9F79, 0x4
+ #ifdef OS_WIN_STORE
+ const WCHAR AppUserModelIdBase[] = L"Telegram.TelegramDesktop.Store";
+ #else // OS_WIN_STORE
+-const WCHAR AppUserModelIdBase[] = L"Telegram.TelegramDesktop";
++const WCHAR AppUserModelIdBase[] = L"Dictator.TelegramDesktop";
+ #endif // OS_WIN_STORE
+ 
+ [[nodiscard]] QString PinnedIconsPath() {
+@@ -213,7 +213,7 @@ void CleanupShortcut() {
+ 		return;
+ 	}
+ 
+-	QString path = systemShortcutPath() + u"Telegram.lnk"_q;
++	QString path = systemShortcutPath() + u"Telegram Dictator.lnk"_q;
+ 	std::wstring p = QDir::toNativeSeparators(path).toStdWString();
+ 
+ 	DWORD attributes = GetFileAttributes(p.c_str());
+@@ -345,10 +345,7 @@ bool checkInstalled(QString path = {}) {
+ 		}
+ 	}
+ 
+-	const auto installed = u"Telegram Desktop/Telegram.lnk"_q;
+-	const auto old = u"Telegram Win (Unofficial)/Telegram.lnk"_q;
+-	return validateShortcutAt(path + installed)
+-		|| validateShortcutAt(path + old);
++	return validateShortcutAt(path + u"Telegram Dictator.lnk"_q);
+ }
+ 
+ bool ValidateShortcut() {
+@@ -358,7 +355,7 @@ bool ValidateShortcut() {
+ 	}
+ 
+ 	if (cAlphaVersion()) {
+-		path += u"TelegramAlpha.lnk"_q;
++		path += u"Telegram Dictator Alpha.lnk"_q;
+ 		if (validateShortcutAt(path)) {
+ 			return true;
+ 		}
+@@ -367,7 +364,7 @@ bool ValidateShortcut() {
+ 			return true;
+ 		}
+ 
+-		path += u"Telegram.lnk"_q;
++		path += u"Telegram Dictator.lnk"_q;
+ 		if (validateShortcutAt(path)) {
+ 			return true;
+ 		}
+diff --git a/Telegram/SourceFiles/window/window_main_menu.cpp b/Telegram/SourceFiles/window/window_main_menu.cpp
+index cba818a6f7c5422db70322ec6224089a8352a6fc..92f3403624dea6665cef2fbf6bd4cfa343a1fed3 100644
+--- a/Telegram/SourceFiles/window/window_main_menu.cpp
++++ b/Telegram/SourceFiles/window/window_main_menu.cpp
+@@ -37,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ #include "main/main_app_config.h"
+ #include "main/main_domain.h"
+ #include "main/main_session.h"
++#include "dictator/dictator_section.h"
+ #include "main/main_session_settings.h"
+ #include "mtproto/mtproto_config.h"
+ #include "settings/sections/settings_advanced.h"
+@@ -694,6 +695,11 @@ void MainMenu::setupMenu() {
+ 		result->finishAnimating();
+ 		return result->entity();
+ 	};
++#ifdef Q_OS_WIN
++	addAction(rpl::single(u"Dictator"_q), { &st::menuIconChatBubble })->setClickedCallback([=] {
++		Dictator::Show(controller);
++	});
++#endif
+ 	if (!_controller->session().supportMode()) {
+ 		_menu->add(
+ 			CreateButtonWithIcon(
+diff --git a/Telegram/SourceFiles/window/window_session_controller.cpp b/Telegram/SourceFiles/window/window_session_controller.cpp
+index 096d0fb352085464574e44ff2448bc4bb421ea65..beeb52213ea754feea67fc7ad48c3e8fc7e79312 100644
+--- a/Telegram/SourceFiles/window/window_session_controller.cpp
++++ b/Telegram/SourceFiles/window/window_session_controller.cpp
+@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ */
+ #include "window/window_session_controller.h"
++#include "dictator/dictator_endpoint.h"
+ 
+ #include "api/api_cloud_password.h"
+ #include "api/api_text_entities.h"
+@@ -1586,6 +1587,9 @@ void SessionNavigation::showPeerInfo(
+ 	//	Core::App().settings().setThirdSectionInfoEnabled(true);
+ 	//	Core::App().saveSettingsDelayed();
+ 	//}
++	if (!parentController()->window().locked() && !Core::App().passcodeLocked() && !Core::App().screenIsLocked()) {
++		Dictator::ReportNavigation("feature", "Profile");
++	}
+ 	showSection(std::make_shared<Info::Memento>(peer), params);
+ }
+ 
+@@ -1685,6 +1689,9 @@ void SessionNavigation::showByInitialId(
+ void SessionNavigation::showSettings(
+ 		Settings::Type type,
+ 		const SectionShow &params) {
++	if (!parentController()->window().locked() && !Core::App().passcodeLocked() && !Core::App().screenIsLocked()) {
++		Dictator::ReportNavigation("feature", "Settings");
++	}
+ 	showSection(
+ 		std::make_shared<Info::Memento>(
+ 			Info::Settings::Tag{ _session->user() },
+@@ -1713,6 +1720,9 @@ void SessionNavigation::searchMessages(
+ 		const QString &query,
+ 		Dialogs::Key inChat,
+ 		PeerData *searchFrom) {
++	if (!parentController()->window().locked() && !Core::App().passcodeLocked() && !Core::App().screenIsLocked()) {
++		Dictator::ReportNavigation("feature", "Search");
++	}
+ 	parentController()->content()->searchMessages(query, inChat, searchFrom);
+ }
+ 
+@@ -2616,6 +2626,13 @@ void SessionController::setActiveChatEntry(Dialogs::RowDescriptor row) {
+ 	}
+ 	const auto wasHistory = was.key.history();
+ 	const auto nowHistory = row.key.history();
++	if (nowHistory && nowHistory != wasHistory && !window().locked()
++			&& !Core::App().passcodeLocked() && !Core::App().screenIsLocked()) {
++		const auto peer = nowHistory->peer;
++		const auto type = peer->isSelf() ? "saved" : peer->isBot() ? "bot"
++			: peer->isUser() ? "private" : peer->isMegagroup() || peer->isChat() ? "group" : "channel";
++		Dictator::ReportNavigation("chat", peer->isSelf() ? QString("Saved Messages") : peer->name(), type);
++	}
+ 	if (wasHistory && wasHistory != nowHistory) {
+ 		_activeHistoryLifetime.destroy();
+ 		wasHistory->setFakeUnreadWhileOpened(false);
+diff --git a/Telegram/build/prepare/breakpad/configure_windows.py b/Telegram/build/prepare/breakpad/configure_windows.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1eccc1e3888c7fe136a71144aa5cb1f500d37edf
+--- /dev/null
++++ b/Telegram/build/prepare/breakpad/configure_windows.py
+@@ -0,0 +1,41 @@
++"""Configure Breakpad with the active Windows SDK and MSVC toolset."""
++import os
++from pathlib import Path
++import subprocess
++import sys
++
++
++def main():
++    gyp = Path(os.environ["THIRDPARTY_DIR"]) / "gyp"
++    args = [sys.executable, str(gyp / "gyp_main.py"), "--no-circular-check",
++            "breakpad_client.gyp", "--format=ninja"]
++    vs = Path(os.environ["VSINSTALLDIR"])
++    if (vs / "VC/Auxiliary/Build/vcvarsall.bat").is_file():
++        subprocess.run(args, check=True)
++        return
++
++    # Build Tools installations can provide VsDevCmd without vcvarsall.
++    # GYP normally invokes vcvarsall for *every* architecture it knows about.
++    # Its custom environment mode lets us use precisely the active target.
++    arch = os.environ["Platform"].lower()
++    if arch != os.environ["VSCMD_ARG_TGT_ARCH"].lower() or arch not in ("x86", "x64", "arm64"):
++        sys.exit("Initialize the MSVC developer shell for the Breakpad target.")
++    subprocess.run([*args, "-G", "ninja_use_custom_environment_files=1"], check=True)
++
++    names = ("INCLUDE", "LIB", "LIBPATH", "PATH", "PATHEXT", "SYSTEMROOT", "TEMP", "TMP")
++    environment = {key: os.environ[key] for key in names}
++    environment["PATH"] = str(Path(sys.executable).parent) + os.pathsep + environment["PATH"]
++    block = "".join(f"{key}={value}\0" for key, value in environment.items()) + "\0"
++    target = "ARM64" if arch == "arm64" else arch
++    suffix = os.environ.get("FolderPostfix", "")
++    output = Path("../../out")
++    for config in ("Debug", "Release"):
++        config_dir = output / (config + suffix)
++        if (config_dir / "build.ninja").is_file():
++            (config_dir / ("environment." + target)).write_text(block, encoding="utf-8")
++    if not (output / ("Debug" + suffix) / ("environment." + target)).is_file():
++        sys.exit("GYP did not create the expected Debug target.")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/Telegram/build/prepare/ffmpeg-msvc-localized.patch b/Telegram/build/prepare/ffmpeg-msvc-localized.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..e32ae43e09de137769eb41e6516f87fd3f9ad071
+--- /dev/null
++++ b/Telegram/build/prepare/ffmpeg-msvc-localized.patch
+@@ -0,0 +1,18 @@
++--- a/configure
+++++ b/configure
++@@ -5367,12 +5367,12 @@
++         _flags_filter=msvc_flags_link
++         _ld_lib='%.lib'
++         _ld_path='-libpath:'
++-    elif VSLANG=1033 $_cc -nologo- 2>&1 | grep -q ^Microsoft || { $_cc -v 2>&1 | grep -q clang && $_cc -? > /dev/null 2>&1; }; then
+++    elif VSLANG=1033 $_cc -nologo- 2>&1 | grep -q Microsoft || { $_cc -v 2>&1 | grep -q clang && $_cc -? > /dev/null 2>&1; }; then
++         _type=msvc
++-        if VSLANG=1033 $_cc -nologo- 2>&1 | grep -q ^Microsoft; then
+++        if VSLANG=1033 $_cc -nologo- 2>&1 | grep -q Microsoft; then
++             # Depending on the tool (cl.exe or link.exe), the version number
++             # is printed on the first line of stderr or stdout
++-            _ident=$(VSLANG=1033 $_cc 2>&1 | grep ^Microsoft | head -n1 | tr -d '\r')
+++            _ident=$(VSLANG=1033 $_cc 2>&1 | grep Microsoft | head -n1 | tr -d '\r')
++         else
++             _ident=$($_cc --version 2>/dev/null | head -n1 | tr -d '\r')
++         fi
+diff --git a/Telegram/build/prepare/prepare.py b/Telegram/build/prepare/prepare.py
+index c1e3a5eb7353ede9bbafc3124c40652032914651..818a0de13717c7b719b66d43f56482859ae6b6ef 100644
+--- a/Telegram/build/prepare/prepare.py
++++ b/Telegram/build/prepare/prepare.py
+@@ -1212,6 +1212,8 @@ stage('regex', """
+     git clone -b boost-1.83.0 https://github.com/boostorg/regex.git
+ """)
+ 
++ffmpegMsvcPatch = os.path.join(scriptPath, 'ffmpeg-msvc-localized.patch')
++modifiedEnv['TD_FFMPEG_MSVC_PATCH'] = ffmpegMsvcPatch
+ stage('ffmpeg', """
+     git clone -b release/8.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg
+     cd ffmpeg
+@@ -1225,6 +1227,8 @@ mac:
+ win:
+ depends:patches/ffmpeg.patch
+     git apply ../patches/ffmpeg.patch
++version: """ + computeFileHash(ffmpegMsvcPatch) + """
++    git apply "%TD_FFMPEG_MSVC_PATCH%"
+ 
+     SET PATH=%THIRDPARTY_DIR%\\msys64\\usr\\bin;%PATH%
+     SET CHERE_INVOKING=enabled_from_arguments
+@@ -1524,6 +1528,8 @@ release:
+     cmake --install out --config Release
+ """
+ 
++breakpadWinConfigure = os.path.join(scriptPath, 'breakpad/configure_windows.py')
++modifiedEnv['TD_BREAKPAD_CONFIGURE'] = breakpadWinConfigure
+ stage('breakpad', """
+     git clone https://chromium.googlesource.com/breakpad/breakpad
+     cd breakpad
+@@ -1544,7 +1550,8 @@ win:
+ depends:python/Scripts/activate.bat
+     %THIRDPARTY_DIR%\\python\\Scripts\\activate.bat
+     cd src\\client\\windows
+-    gyp --no-circular-check breakpad_client.gyp --format=ninja
++version: """ + computeFileHash(breakpadWinConfigure) + """
++    python "%TD_BREAKPAD_CONFIGURE%"
+     cd ..\\..
+     ninja -C out/Debug%FolderPostfix% common crash_generation_client exception_handler
+ release:
+diff --git a/Telegram/configure.py b/Telegram/configure.py
+index e9d079b6bb6f2dd626742ab97772e69191504ae2..8cfe81f3d6daeee14b8e31ad6103b182727d7a66 100644
+--- a/Telegram/configure.py
++++ b/Telegram/configure.py
+@@ -5,7 +5,7 @@ the official desktop application for the Telegram messaging service.
+ For license and copyright information please follow this link:
+ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
+ '''
+-import sys, os, re
++import sys, os, re, shutil
+ 
+ sys.dont_write_bytecode = True
+ scriptPath = os.path.dirname(os.path.realpath(__file__))
+@@ -63,4 +63,17 @@ if officialTarget != '':
+     if arch != '':
+         arguments.append(arch)
+ 
++# A Build Tools-only installation can expose the complete compiler and SDK
++# through VsDevCmd but have no registered Visual Studio project generator.
++# Ninja Multi-Config uses the shell's native tools, as in the upstream CI.
++if sys.platform == 'win32' and not any(arg.startswith(('-G', '-T')) for arg in arguments):
++    vs = os.environ.get('VSINSTALLDIR')
++    target = os.environ.get('VSCMD_ARG_TGT_ARCH')
++    requested = next((arg for arg in arguments if arg in ('x86', 'x64', 'arm')), None)
++    if (vs and requested and target == {'arm': 'arm64'}.get(requested, requested)
++            and not os.path.isfile(os.path.join(vs, 'VC', 'Auxiliary', 'Build', 'vcvarsall.bat'))
++            and shutil.which('cl') and shutil.which('ninja')):
++        arguments = [arg for arg in arguments if arg != requested]
++        arguments.extend(['-G', 'Ninja Multi-Config'])
++
+ finish(run_cmake.run(scriptName, arguments))
+diff --git a/docs/dictator-windows.md b/docs/dictator-windows.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..ff58dea365385ac5e72727ba8851396464e3078a
+--- /dev/null
++++ b/docs/dictator-windows.md
+@@ -0,0 +1,27 @@
++# Dictator inside Telegram Desktop for Windows
++
++Based on Telegram Desktop v7.5.2. The fork defaults to `%LOCALAPPDATA%\Telegram Dictator\profile`, has its own Windows taskbar identity and Start menu shortcut, and leaves automatic registration of `tg://` turned off. Sign in to Telegram in this profile. Open **Dictator** from the chat list or Telegram’s main menu. Each signed-in Telegram account has its own assistant conversation. Returning to the conversation restores the current draft and any reply still streaming during this process.
++
++Right-click a message or select a passage and choose **Ask Dictator** to quote it in the composer. Expand **Activity** beneath a request to see the tools it used and their reported status. Enter sends the draft. Shift+Enter adds a line. Telegram’s copy and forwarding restrictions apply. Use the microphone to dictate and **Finish** to put the transcript in the draft. Leaving the panel during recording discards that recording. The microphone uses Telegram’s capture device and Dictator Local’s transcription API.
++
++For installed builds, `tools/install-dictator-chat-shortcuts.ps1 -Executable <installed Telegram.exe>` points the Dictator and Telegram Dictator shortcuts at the assistant conversation. The **Dictator Local** Start menu entry still targets the backend.
++
++The Windows process for **Dictator Local** supplies the model, conversation history, permissions and transcription engines. **Expand** opens the full Dictator workspace inside the Telegram window. **Back to chats** restores the account’s chat list and assistant conversation, including the unsent draft. Reopening the workspace returns to the last section used for that account. The fork’s shortcut can open the assistant directly with `-- tg://dictator`. If Dictator Local is closed, opening the conversation starts it in the tray. Connect the corresponding Telegram account in Dictator Local to use its Telegram tools. The backend uses the current native account for unqualified Telegram actions. Explicit multi-account requests still use their specified accounts.
++
++## Build and run
++
++Follow [the pinned upstream Windows instructions](building-win.md) for MSVC 14.44, Windows SDK 10.0.26100.0 and preparation of the native libraries. In the initialized x64 developer terminal, configure from the `Telegram` directory. For a local development build:
++
++```bat
++configure.bat x64 -D TDESKTOP_API_TEST=ON -D CMAKE_CONFIGURATION_TYPES=Debug -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON
++cd ..
++cmake --build out --config Debug --target Telegram --parallel 3
++mkdir "%LOCALAPPDATA%\Telegram Dictator\profile\tdata"
++out\Debug\Telegram.exe -workdir "%LOCALAPPDATA%\Telegram Dictator\profile"
++```
++
++Use your own registered Telegram application credentials for distribution as described in the upstream guide. The assistant connects over loopback to Dictator Local on the same PC. The native integration requires the backend routes `/v1/telegram/history` and `/v1/telegram/message`. The client checks that the listening process owns Dictator Local’s profile lock and decrypts the full client token through Windows DPAPI. The default profile is `%LOCALAPPDATA%\DictatorLocal`. An explicit `DICTATOR_HOME` selects another installation.
++
++## Isolated integration test
++
++With the Windows Qt SDK and MSVC available, configure `Telegram/SourceFiles/dictator/tests` as a standalone CMake project with `CMAKE_PREFIX_PATH` pointing at Qt. Build its `dictator-panel-smoke` target. Put Qt’s `bin` on `PATH`, set `QT_PLUGIN_PATH` to its `plugins` directory, and run `serve_smoke.py PATH_TO_TEST_EXE` with the updated Dictator Local Python environment. The test uses a temporary Windows profile, the real authenticated API and synthetic messages, audio and agent responses. It exercises account isolation, editing, streaming, cancellation, dictation and two round trips through the real embedded workspace without a Telegram login.
+diff --git a/tools/install-dictator-chat-shortcuts.ps1 b/tools/install-dictator-chat-shortcuts.ps1
+new file mode 100644
+index 0000000000000000000000000000000000000000..35f30ec44bafc6f04ce501ecbfc0defd759221f6
+--- /dev/null
++++ b/tools/install-dictator-chat-shortcuts.ps1
+@@ -0,0 +1,33 @@
++[CmdletBinding()]
++param([Parameter(Mandatory)][string]$Executable)
++$ErrorActionPreference = 'Stop'
++$exe = (Get-Item -LiteralPath $Executable).FullName
++$installRoot = (Join-Path $env:LOCALAPPDATA 'Programs\Telegram Dictator\builds') + '\'
++$backendRoot = (Join-Path $env:LOCALAPPDATA 'Programs\Dictator Local\builds') + '\'
++if (!(Split-Path -Leaf $exe).Equals('Telegram.exe', [StringComparison]::OrdinalIgnoreCase) -or
++    !$exe.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)) {
++    throw 'Expected an installed Telegram Dictator build.'
++}
++$profile = Join-Path $env:LOCALAPPDATA 'Telegram Dictator\profile'
++$argsForChat = '-workdir "' + $profile + '" -- tg://dictator'
++$desktop = [Environment]::GetFolderPath('Desktop')
++$start = [Environment]::GetFolderPath('Programs')
++$shell = New-Object -ComObject WScript.Shell
++foreach ($folder in @($desktop, $start)) {
++    foreach ($name in @('Telegram Dictator', 'Dictator')) {
++        $path = Join-Path $folder ($name + '.lnk')
++        $link = $shell.CreateShortcut($path)
++        $target = $link.TargetPath
++        if ($target -and !$target.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase) -and
++            !($name -eq 'Dictator' -and $target.StartsWith($backendRoot, [StringComparison]::OrdinalIgnoreCase))) {
++            throw "An unrelated application owns $path"
++        }
++        $link.TargetPath = $exe
++        $link.Arguments = $argsForChat
++        $link.WorkingDirectory = Split-Path $exe
++        if ($name -eq 'Telegram Dictator' -or !$link.IconLocation) { $link.IconLocation = $exe + ',0' }
++        $link.Save()
++        $saved = $shell.CreateShortcut($path)
++        if ($saved.TargetPath -ne $exe -or $saved.Arguments -ne $argsForChat) { throw "Failed to update $path" }
++    }
++}
