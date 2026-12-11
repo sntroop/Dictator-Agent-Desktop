@@ -6,7 +6,7 @@ from . import theme
 from .chatview import recolor, tool_button
 from .i18n import tr
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEasingCurve, Qt, QTimer, QVariantAnimation
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -34,6 +34,15 @@ class TelegramWorkspace:
         self.return_requested = False
         self.inline = self.compact = False
         self.controls = []
+        self.return_buttons = []
+        self.layout_reply = None
+        self.layout_timeout = QTimer(main, singleShot=True, interval=2000)
+        self.layout_timeout.timeout.connect(self.notify_host)
+        self.rail_moving = False
+        self.rail_slide = QVariantAnimation(main)
+        self.rail_slide.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self.rail_slide.valueChanged.connect(self.resize_rail)
+        self.rail_slide.finished.connect(self.finish_rail)
         self.quotes = deque(maxlen=256)
         self.views = {}
         self.last_drafts = {}
@@ -44,6 +53,7 @@ class TelegramWorkspace:
         self.escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self.escape.setEnabled(False)
         self.escape.activated.connect(self.toggle_layout)
+        theme.on_change(main, lambda _: self.notify_host())
         main.stack.currentChanged.connect(self.navigation_changed)
         QApplication.instance().aboutToQuit.connect(self.release)
 
@@ -52,6 +62,7 @@ class TelegramWorkspace:
             self.set_compact(True)
         else:
             self.return_requested = True
+            self.notify_host()
 
     def toggle_layout(self):
         if self.inline:
@@ -85,10 +96,52 @@ class TelegramWorkspace:
             self.main.open_library_chat(self.chat)
         elif restore:
             self.restore_view()
-        self.main.rail.setVisible(not compact)
+        self.notify_host()
         for button in self.controls:
             button.setVisible(compact)
+        self.animate_rail()
+
+    def animate_rail(self):
+        main = self.main
+        self.rail_slide.stop()
+        if theme.reduced_motion():
+            self.finish_rail()
+            return
+        start = 0 if main.rail.isHidden() else main.rail.width()
+        preferred = main.settings_side_width if main.rail.currentWidget() is main.mac_sidebar else main.side_width
+        target = 0 if self.compact else max(self.rail_min, min(self.rail_max, preferred))
+        if start == target:
+            self.finish_rail()
+            return
+        self.rail_moving = True
+        self.resize_rail(start)
+        main.rail.show()
+        self.rail_slide.setDuration(max(1, round(280 * min(1, abs(target - start) / max(1, preferred)))))
+        self.rail_slide.setStartValue(start)
+        self.rail_slide.setEndValue(target)
+        self.rail_slide.start()
+
+    def resize_rail(self, width):
+        if self.rail_moving:
+            self.main.rail.setFixedWidth(width)
+
+    def finish_rail(self):
+        rail = self.main.rail
+        rail.setVisible(not self.compact)
+        rail.setMinimumWidth(self.rail_min)
+        rail.setMaximumWidth(self.rail_max)
+        self.rail_moving = False
         self.main._fit_side()
+
+    def layout_state(self):
+        return {"mode": "compact" if self.compact else "full",
+                "back": self.return_requested, "motion": not theme.reduced_motion(), "night": theme.current().night}
+
+    def notify_host(self):
+        reply, self.layout_reply = self.layout_reply, None
+        self.layout_timeout.stop()
+        if reply:
+            reply(self.layout_state())
 
     def add_controls(self, page):
         for icon, label, callback in (("back", "chat.telegram_back", self.request_return),
@@ -98,11 +151,23 @@ class TelegramWorkspace:
             button.clicked.connect(callback)
             theme.on_change(button, lambda palette, b=button: recolor(b, palette.muted))
             self.controls.append(button)
+        for sidebar in (self.main.side, self.main.mac_sidebar):
+            button = tool_button("collapse_chat", tr("chat.telegram_back"), 18, 32)
+            sidebar.header_actions.insertWidget(0, button)
+            button.clicked.connect(lambda: self.set_compact(True))
+            theme.on_change(button, lambda palette, b=button: recolor(b, palette.muted))
+            self.return_buttons.append(button)
 
-    async def handle(self, action, lease, chat, draft, quote_id=None):
+    async def handle(self, action, lease, chat, draft, quote_id=None, wait_mode=None):
         def dispatch(reply):
             try:
-                reply(self.command(action, lease, chat, draft, quote_id))
+                result = self.command(action, lease, chat, draft, quote_id)
+                if wait_mode and result.get("mode") == wait_mode and not (quote_id or result.get("back")):
+                    self.notify_host()
+                    self.layout_reply = reply
+                    self.layout_timeout.start()
+                else:
+                    reply(result)
             except Exception as error:
                 if self.lease == lease:
                     self.release()
@@ -121,7 +186,7 @@ class TelegramWorkspace:
             if not self.surface:
                 self.mount(lease, chat, draft, inline=action == "inline")
             self.last_touch = now
-            return {"window": str(int(self.surface.winId()))}
+            return {"window": str(int(self.surface.winId())), "liveLayout": self.inline}
         if (lease, chat) != (self.lease, self.chat):
             if action == "close":
                 self.retired[lease] = now + 30
@@ -137,7 +202,7 @@ class TelegramWorkspace:
             self.main.show()
             self.fit()
         if self.inline:
-            result = {"back": self.return_requested}
+            result = {}
             if quote_id:
                 if quote_id not in self.quotes:
                     self.set_compact(True)
@@ -147,7 +212,7 @@ class TelegramWorkspace:
                     page.flush_draft()
                     self.quotes.append(quote_id)
                 result["quote_id"] = quote_id
-            result["mode"] = "compact" if self.compact else "full"
+            result.update(self.layout_state())
             return result
         return {"collapse": self.return_requested}
 
@@ -157,6 +222,7 @@ class TelegramWorkspace:
             main.toggle_floating()
         self.lease, self.chat = lease, chat
         self.rail_hidden = main.rail.isHidden()
+        self.rail_min, self.rail_max = main.rail.minimumWidth(), main.rail.maximumWidth()
         self.geometry = main.saveGeometry()
         self.flags = main.windowFlags()
         self.minimum = main.minimumSize()
@@ -204,11 +270,18 @@ class TelegramWorkspace:
         self.escape.setEnabled(False)
         if not self.compact:
             self.remember_view()
+        self.rail_slide.stop()
+        self.rail_moving = False
+        self.layout_timeout.stop()
+        if self.layout_reply:
+            reply, self.layout_reply = self.layout_reply, None
+            reply({"error": "This workspace was closed."})
         self.inline = self.compact = False
-        for button in self.controls:
+        for button in self.controls + self.return_buttons:
             button.hide()
             button.deleteLater()
         self.controls.clear()
+        self.return_buttons.clear()
         page = main.pages.get(self.chat)
         draft = page.input.toPlainText() if page else ""
         if page:
@@ -221,6 +294,8 @@ class TelegramWorkspace:
         main.hide()
         main.windowHandle().setParent(None)
         main.setWindowFlags(self.flags)
+        main.rail.setMinimumWidth(self.rail_min)
+        main.rail.setMaximumWidth(self.rail_max)
         main.rail.setVisible(not self.rail_hidden)
         main.setMinimumSize(self.minimum)
         main.restoreGeometry(self.geometry)

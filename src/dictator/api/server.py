@@ -243,9 +243,15 @@ class ClientAPI:
         if handler is None:
             return web.json_response({"error": "Open the Dictator desktop app first"}, status=503)
         quote_id = body.get("quote_id")
-        if quote_id is not None:
-            if action != "touch" or not isinstance(quote_id, str) or not re.fullmatch(r"[a-f0-9]{32}", quote_id):
+        wait_mode = body.get("wait_mode")
+        if quote_id is not None and (action != "touch" or not isinstance(quote_id, str)
+                                     or not re.fullmatch(r"[a-f0-9]{32}", quote_id)):
+            raise web.HTTPBadRequest()
+        if wait_mode is not None:
+            if action != "touch" or wait_mode not in ("compact", "full"):
                 raise web.HTTPBadRequest()
+            result = await handler(action, lease, chat, draft, quote_id, wait_mode)
+        elif quote_id is not None:
             result = await handler(action, lease, chat, draft, quote_id)
         else:
             result = await handler(action, lease, chat, draft)

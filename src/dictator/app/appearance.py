@@ -1,7 +1,7 @@
 """Appearance preferences and the monochrome settings sidebar."""
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFrame, QLabel, QLineEdit, QPushButton,
+    QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QRadioButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
@@ -70,7 +70,9 @@ class SettingsSidebar(QFrame):
         layout.setSpacing(8)
         title = QLabel("Dictator")
         title.setObjectName("RailBrand")
-        layout.addWidget(title)
+        self.header_actions = QHBoxLayout()
+        self.header_actions.addWidget(title, 1)
+        layout.addLayout(self.header_actions)
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr("menu.settings_search"))
         self.search.setClearButtonEnabled(True)

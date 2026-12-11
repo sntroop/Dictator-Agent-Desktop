@@ -16,6 +16,7 @@ from PySide6.QtSvg import QSvgRenderer
 _S = 'fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"'
 
 PATHS: dict[str, str] = {
+    "collapse_chat": f'<path {_S} d="M20 4l-7 7m0-6v6h6M4 20l7-7m0 6v-6H5"/>',
     "expand_chat": f'<path {_S} d="M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7"/>',
     "monitors": f'<rect {_S} x="3" y="4.5" width="18" height="15" rx="3"/><path {_S} d="M14 5v14"/>',
     "menu": f'<path {_S} d="M4 7h16M4 12h16M4 17h16"/>',

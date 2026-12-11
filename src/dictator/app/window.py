@@ -1566,6 +1566,7 @@ class SidePanel(QFrame):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         top = QHBoxLayout()
+        self.header_actions = top
         top.setContentsMargins(10, 5, 10, 3)
         top.setSpacing(4)
         self.menu_btn = tool_button("menu", tr("menu.title"), 18, 36)
@@ -3176,6 +3177,8 @@ class MainWindow(QMainWindow):
 
     def _fit_side(self) -> None:
         if not alive(self) or not self.split.isVisible() or self.rail.isHidden():
+            return
+        if self.telegram_workspace.rail_moving:
             return
         total = self.split.width() - self.split.handleWidth()
         base = self.centralWidget().width() - self.split.handleWidth()
