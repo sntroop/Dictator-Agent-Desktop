@@ -1463,7 +1463,7 @@ def test_settings_holds_every_section_and_goes_back(harness, bridge, qapp):
     assert win.settings.currentWidget() is win.settings.home
     assert win.nav.currentRow() == -1                           # no chat row looks selected meanwhile
     assert set(win.settings.shells) == {"model", "agent", "memory", "secrets", "telegram", "bot", "dictation",
-                                        "windows", "skills", "about", "calendar", "phone"}
+                                        "windows", "skills", "about", "calendar", "phone", "appearance"}
     win.settings.home_page.rows["agent"].clicked.emit()
     assert win.settings.currentWidget() is win.settings.shells["agent"]
     win.settings.shells["agent"].top.back.click()
