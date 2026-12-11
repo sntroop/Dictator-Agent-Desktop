@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="292" viewBox="0 0 1200 292" role="img" aria-labelledby="title desc">
+<title id="title">Dictator Agent Desktop</title><desc id="desc">A Windows workspace for project chats, live Telegram monitors and local dictation.</desc>
+<defs>
+ <linearGradient id="bg" x2="1" y2=".7"><stop stop-color="#101e32"/><stop offset=".52" stop-color="#142f54"/><stop offset="1" stop-color="#172b4c"/></linearGradient>
+ <radialGradient id="light"><stop stop-color="#477cd9" stop-opacity=".52"/><stop offset="1" stop-color="#477cd9" stop-opacity="0"/></radialGradient>
+ <linearGradient id="wire"><stop stop-color="#4475bf" stop-opacity="0"/><stop offset=".34" stop-color="#74abff"/><stop offset=".78" stop-color="#86cdd9"/><stop offset="1" stop-color="#ada1f6"/></linearGradient>
+ <linearGradient id="app" x2="1" y2="1"><stop stop-color="#57befc"/><stop offset=".48" stop-color="#3a96ee"/><stop offset="1" stop-color="#365bcb"/></linearGradient>
+ <pattern id="grid" x="0" y="0" width="23" height="23" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#b0c5ef" opacity=".13"/></pattern>
+ <clipPath id="outline"><rect x="1" y="1" width="1198" height="290" rx="28"/></clipPath>
+</defs>
+<g clip-path="url(#outline)">
+ <rect width="1200" height="292" fill="url(#bg)"/><ellipse cx="937" cy="136" rx="322" ry="260" fill="url(#light)"/>
+ <rect x="658" width="542" height="292" fill="url(#grid)"/>
+ <g fill="none" stroke-width="1.6"><path d="M 675 143 C 778 235, 837 -14, 959 23 S 1088 138, 1160 73" stroke="url(#wire)" opacity="0.18"/><path d="M 675 153 C 778 245, 837 -4, 959 33 S 1088 148, 1160 83" stroke="url(#wire)" opacity="0.23"/><path d="M 675 163 C 778 255, 837 6, 959 43 S 1088 158, 1160 93" stroke="url(#wire)" opacity="0.29"/><path d="M 675 173 C 778 265, 837 16, 959 53 S 1088 168, 1160 103" stroke="url(#wire)" opacity="0.34"/><path d="M 675 183 C 778 275, 837 26, 959 63 S 1088 178, 1160 113" stroke="url(#wire)" opacity="0.40"/><path d="M 675 193 C 778 285, 837 36, 959 73 S 1088 188, 1160 123" stroke="url(#wire)" opacity="0.46"/><path d="M 675 203 C 778 295, 837 46, 959 83 S 1088 198, 1160 133" stroke="url(#wire)" opacity="0.51"/><path d="M 675 213 C 778 305, 837 56, 959 93 S 1088 208, 1160 143" stroke="url(#wire)" opacity="0.56"/><path d="M 675 223 C 778 315, 837 66, 959 103 S 1088 218, 1160 153" stroke="url(#wire)" opacity="0.51"/><path d="M 675 233 C 778 325, 837 76, 959 113 S 1088 228, 1160 163" stroke="url(#wire)" opacity="0.46"/><path d="M 675 243 C 778 335, 837 86, 959 123 S 1088 238, 1160 173" stroke="url(#wire)" opacity="0.40"/><path d="M 675 253 C 778 345, 837 96, 959 133 S 1088 248, 1160 183" stroke="url(#wire)" opacity="0.34"/><path d="M 675 263 C 778 355, 837 106, 959 143 S 1088 258, 1160 193" stroke="url(#wire)" opacity="0.29"/><path d="M 675 273 C 778 365, 837 116, 959 153 S 1088 268, 1160 203" stroke="url(#wire)" opacity="0.23"/><path d="M 675 283 C 778 375, 837 126, 959 163 S 1088 278, 1160 213" stroke="url(#wire)" opacity="0.18"/></g>
+ <g transform="translate(917 74) rotate(-7 64 64)">
+  <rect x="0" y="0" width="134" height="134" rx="32" fill="#0b1e3b" opacity=".65" transform="translate(6 12)"/>
+  <rect width="134" height="134" rx="32" fill="url(#app)" stroke="#8ac8fc" stroke-width="1.5"/>
+  <g transform="scale(.13086)" fill="white"><path fill-rule="evenodd" d="M300.61 240.64H486.76A271.36 271.36 0 0 1 486.76 783.36H300.61A21.71 21.71 0 0 1 278.90 761.65V262.35A21.71 21.71 0 0 1 300.61 240.64ZM346.74 297.63H486.76A214.37 214.37 0 0 1 486.76 726.37H346.74A10.85 10.85 0 0 1 335.89 715.52V308.48A10.85 10.85 0 0 1 346.74 297.63Z"/><rect x="356.24" y="471.30" width="37.99" height="81.41" rx="19.00"/><rect x="417.02" y="406.17" width="37.99" height="211.66" rx="19.00"/><rect x="477.81" y="360.04" width="37.99" height="303.92" rx="19.00"/><rect x="538.59" y="406.17" width="37.99" height="211.66" rx="19.00"/><rect x="599.38" y="471.30" width="37.99" height="81.41" rx="19.00"/></g>
+ </g>
+ <g font-family="Segoe UI, Arial, Helvetica, sans-serif">
+ <circle cx="65" cy="56" r="4" fill="#66d7ce"/><text x="81" y="61" font-size="15" font-weight="600" letter-spacing="2.5" fill="#b9dcea">WINDOWS DESKTOP</text>
+ <text x="57" y="148" font-size="82" font-weight="700" fill="#ffffff" letter-spacing="-3">Dictator</text>
+ <text x="61" y="201" font-size="42" font-weight="400" fill="#bedaf5" letter-spacing="-.6">Agent Desktop</text>
+ <text x="63" y="250" font-size="19" fill="#c3d2df">Project chats, live Telegram monitors and local voice input.</text>
+ </g>
+</g><rect x="1" y="1" width="1198" height="290" rx="28" fill="none" stroke="#37506f"/>
+</svg>

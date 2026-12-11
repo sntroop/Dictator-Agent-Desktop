@@ -1,29 +1,49 @@
-<p align="center"><img src="assets/dictator-512.png" width="82" alt=""></p>
-<h1 align="center">Dictator Agent Desktop</h1>
-<p align="center">ИИ-ассистент для Windows с проектами, голосовым вводом и наблюдениями в Telegram.</p>
-<p align="center"><a href="#запуск-на-windows">Запуск на Windows</a> · <a href="#как-выглядит-приложение">Скриншоты</a> · <a href="README.en.md">English</a></p>
+<p align="center">
+  <img src="docs/media/header.svg" alt="Dictator Agent Desktop — project chats, live Telegram monitors and local voice input for Windows" width="100%">
+</p>
+<p align="center">
+  <a href="#quick-start"><img src="docs/media/windows.svg" alt="Windows"></a>
+  <a href="pyproject.toml"><img src="docs/media/python.svg" alt="Python 3.12"></a>
+  <a href="#connect-telegram"><img src="docs/media/telegram.svg" alt="Telegram"></a>
+  <a href="LICENSE"><img src="docs/media/license.svg" alt="Apache 2.0"></a>
+</p>
+<p align="center"><a href="#quick-start"><strong>Quick start</strong></a> &nbsp;·&nbsp; <a href="#gallery">Gallery</a> &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a> &nbsp;·&nbsp; <a href="https://github.com/sntroop/Dictator-Agent-Desktop/issues">Issues</a></p>
 
-![Чат Dictator с историей проекта, агентами и голосовым вводом](docs/screenshots/workspace.png)
+Give each project its own conversations, dictate a draft and ask the assistant to watch a Telegram chat. While it works, you can open the tool trace or slide the monitor panel into view.
 
-## Что можно делать
+[![The Windows workspace with a project conversation and voice-enabled composer](docs/screenshots/workspace.png)](docs/screenshots/workspace.png)
 
-| Задача | Как это устроено |
+## Inside the desktop app
+
+| | |
 | --- | --- |
-| Продолжать работу в новом чате | Объединяйте разговоры в проекты. Ассистент может получить контекст соседних бесед, а переключатель рядом с полем ввода позволяет выбрать модель и доступный для неё уровень усилия. |
-| Подключить несколько аккаунтов Telegram | Сохраните ключ приложения один раз. Для каждого своего аккаунта отсканируйте отдельный QR-код и подтвердите вход в Telegram. Разрешения определяют, какие действия агент может выполнять. |
-| Следить за чатами и ботами | В правой панели видны состояние наблюдения, время проверки и журнал событий. Попросите агента оформить витрину, если хотите видеть результаты в виде собственной HTML-панели. |
-| Понимать, чем занят агент | Разверните «Ход работы» под сообщением, чтобы увидеть вызванные инструменты, результат и доступные подробности ошибки. |
-| Диктовать и прикреплять файлы | Микрофон в пустом поле ввода превращает речь в редактируемый черновик. Для локальной диктовки нужен установленный движок Whisper. Изображения в переписке открываются из превью. |
+| **Project memory** | Start a new chat in a project and pick up details from its earlier conversations. Keep a separate agent for a role such as editing or research. |
+| **Telegram accounts** | Save one application key and scan a QR code for each account. Set per-action rules and exclude specific chats. |
+| **Live monitors** | Follow a chat or a bot on a schedule. The side panel shows checks and results. Ask the agent to turn those observations into an HTML dashboard. |
+| **Voice and files** | Dictate into an editable draft with local Whisper. Preview photos, attach documents and choose a model and its supported reasoning effort beside the composer. |
+| **Execution history** | Expand an assistant turn to see tool calls, returned output, durations and errors when available. |
 
-## Как выглядит приложение
+## Gallery
 
-<table><tr><td width="50%"><a href="docs/screenshots/monitor.png"><img src="docs/screenshots/monitor.png" alt="Журнал наблюдений рядом с чатом"></a></td><td width="50%"><a href="docs/screenshots/permissions.png"><img src="docs/screenshots/permissions.png" alt="Настройки разрешений Telegram в светлой теме"></a></td></tr><tr><td><b>Наблюдения.</b> Чат остаётся открыт рядом со списком проверок.</td><td><b>Разрешения.</b> Действия сгруппированы, для каждого можно выбрать правило.</td></tr></table>
+<table>
+  <tr>
+    <td width="50%"><a href="docs/screenshots/monitor.png"><img src="docs/screenshots/monitor.png" alt="Observations beside the current chat"></a><br><strong>Monitor drawer</strong><br>Keep a conversation open while checking the watch schedule.</td>
+    <td width="50%"><a href="docs/screenshots/activity.png"><img src="docs/screenshots/activity.png" alt="An expanded tool call and its output"></a><br><strong>Tool activity</strong><br>Open a step to inspect the tool and its result.</td>
+  </tr>
+</table>
 
-Снимки сделаны в Windows-приложении на демонстрационном профиле. Нажмите на изображение, чтобы открыть его в полном размере.
+<details>
+<summary><strong>See Telegram permissions in the light theme</strong></summary>
 
-## Запуск на Windows
+[![Telegram permission groups in the Windows light theme](docs/screenshots/permissions.png)](docs/screenshots/permissions.png)
 
-Понадобятся Git и [uv](https://docs.astral.sh/uv/getting-started/installation/). В PowerShell выполните следующие команды.
+</details>
+
+All four images were captured from the running Windows app with an English demo profile. Select an image to open it at full size.
+
+## Quick start
+
+Install [Git for Windows](https://git-scm.com/downloads/win) and [uv](https://docs.astral.sh/uv/getting-started/installation/). Then open PowerShell.
 
 ```powershell
 git clone https://github.com/sntroop/Dictator-Agent-Desktop.git
@@ -32,13 +52,19 @@ uv sync --locked --extra all --python 3.12
 & ".\Dictator Local.cmd"
 ```
 
-1. В настройках модели выберите провайдера и подключите модель. На главной странице запустите агент и дождитесь готовности.
-2. Для работы с личными чатами откройте **Telegram → Аккаунт**. Введите свой `api_id` и `api_hash`, полученные на [my.telegram.org](https://my.telegram.org/), и выберите вход по QR. Подтверждение выполняется на телефоне.
-3. В разделе **Разрешения** выберите доступные действия и закройте нужные чаты для агента. Для работы только с файлами и проектами подключение Telegram можно пропустить.
+Open **Settings → Model**, choose a provider, then start the agent from **Home**. For voice input, install a Whisper model under **Dictation**. To update a source installation, run `git pull --ff-only` and repeat the `uv sync` command.
 
-Профиль этой сборки хранится в `%LOCALAPPDATA%\DictatorLocal`. При использовании облачной модели данные, необходимые для ответа, передаются выбранному провайдеру. Обновления из этой ветки устанавливаются через `git pull --ff-only` и повторный `uv sync --locked --extra all --python 3.12`. [Обработка данных](PRIVACY.md)
+### Connect Telegram
 
-## Для разработки
+1. Open **Telegram → Account** and enter the application ID and hash you obtained from [my.telegram.org](https://my.telegram.org/).
+2. Select QR sign-in and scan the code with the Telegram account you want to connect. Repeat for each additional account.
+3. Review **Telegram → Permissions** before starting a watch. You can set rules for individual actions and block chats entirely.
+
+The local profile lives in `%LOCALAPPDATA%\DictatorLocal`. When you choose a cloud model, the provider receives the context it needs to answer. [Read the data policy](PRIVACY.md).
+
+## Development
+
+[![Windows CI](https://github.com/sntroop/Dictator-Agent-Desktop/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sntroop/Dictator-Agent-Desktop/actions/workflows/ci.yml)
 
 ```powershell
 uv sync --locked --extra all --extra dev --python 3.12
@@ -46,8 +72,8 @@ uv run --frozen ruff check src tests scripts
 uv run --frozen pytest -q
 ```
 
-Приложение написано на Python и PySide6, личные аккаунты Telegram подключаются через Telethon. Интерфейс находится в [src/dictator/app](src/dictator/app), интеграция с Telegram — в [src/dictator/telegram](src/dictator/telegram), наблюдения и расписания — в [src/dictator/automation](src/dictator/automation).
+[Desktop UI](src/dictator/app) · [Telegram integration](src/dictator/telegram) · [Automation and monitors](src/dictator/automation)
 
-## Происхождение
+## Credits
 
-Независимый форк [Dictator for Windows 0.6.1](https://github.com/sarvarbekabdupattoyev/dictator-win/tree/v0.6.1). Оригинальный ассистент Telegram для macOS разрабатывается в [TelegramMessenger/Dictator](https://github.com/TelegramMessenger/Dictator) и [telegram-macos](https://github.com/TelegramMessenger/telegram-macos). Для запуска заданий используется [Hermes Agent](https://github.com/NousResearch/hermes-agent). Лицензия Windows-проекта — [Apache 2.0](LICENSE).
+An independent fork of [Dictator for Windows 0.6.1](https://github.com/sarvarbekabdupattoyev/dictator-win/tree/v0.6.1), built on [Hermes Agent](https://github.com/NousResearch/hermes-agent). Telegram's original macOS assistant is developed in [Dictator](https://github.com/TelegramMessenger/Dictator) and [Telegram for macOS](https://github.com/TelegramMessenger/telegram-macos). [Apache 2.0 license](LICENSE).

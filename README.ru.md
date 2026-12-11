@@ -1,155 +1,53 @@
-> Актуальная инструкция по этому форку и снимки приложения находятся на [главной странице](README.md). Ниже сохранена инструкция для исходной сборки.
+<p align="center"><img src="assets/dictator-512.png" width="82" alt=""></p>
+<h1 align="center">Dictator Agent Desktop</h1>
+<p align="center">ИИ-ассистент для Windows с проектами, голосовым вводом и наблюдениями в Telegram.</p>
+<p align="center"><a href="#запуск-на-windows">Запуск на Windows</a> · <a href="#как-выглядит-приложение">Скриншоты</a> · <a href="README.en.md">English</a></p>
 
-[English](README.md) | [O'zbekcha](README.uz.md) | **Русский**
+![Чат Dictator с историей проекта, агентами и голосовым вводом](docs/screenshots/workspace.png)
 
-# Dictator Local для Windows
+## Что можно делать
 
-Личная ветка на основе [dictator-win 0.6.1](https://github.com/sarvarbekabdupattoyev/dictator-win/tree/v0.6.1), коммит `a61458b`. Для запуска на этом ПК открой `Dictator Local.cmd` в корне проекта. Для установки из свежей копии репозитория выполни `uv sync --locked --extra all --python 3.12` и открой тот же файл.
+| Задача | Как это устроено |
+| --- | --- |
+| Продолжать работу в новом чате | Объединяйте разговоры в проекты. Ассистент может получить контекст соседних бесед, а переключатель рядом с полем ввода позволяет выбрать модель и доступный для неё уровень усилия. |
+| Подключить несколько аккаунтов Telegram | Сохраните ключ приложения один раз. Для каждого своего аккаунта отсканируйте отдельный QR-код и подтвердите вход в Telegram. Разрешения определяют, какие действия агент может выполнять. |
+| Следить за чатами и ботами | В правой панели видны состояние наблюдения, время проверки и журнал событий. Попросите агента оформить витрину, если хотите видеть результаты в виде собственной HTML-панели. |
+| Понимать, чем занят агент | Разверните «Ход работы» под сообщением, чтобы увидеть вызванные инструменты, результат и доступные подробности ошибки. |
+| Диктовать и прикреплять файлы | Микрофон в пустом поле ввода превращает речь в редактируемый черновик. Для локальной диктовки нужен установленный движок Whisper. Изображения в переписке открываются из превью. |
 
-Профиль хранится в `%LOCALAPPDATA%\DictatorLocal`. Укажи провайдера в разделе «Модель». У чата и Telegram раздельная настройка. Встроенный канал обновлений исходного проекта отключён. Для обновления меняй эту ветку и собирай её локально. При установке Hermes приложение сверяет SHA-256 скрипта с контрольной суммой закреплённой версии.
+## Как выглядит приложение
 
-При входе в Telegram библиотека Telethon создаёт полноценную сессию аккаунта. [Хранилище](src/dictator/core/secrets.py) защищает её через Windows DPAPI. В нативном режиме Hermes действует с правами текущего пользователя Windows. [Прокси модели](src/dictator/proxy/server.py) передаёт запросы и результаты инструментов выбранному провайдеру. Отдельный профиль разделяет настройки двух приложений. Для изоляции выполнения предусмотрен режим Docker. Локальная глубокая память включается вручную в настройках.
+<table><tr><td width="50%"><a href="docs/screenshots/monitor.png"><img src="docs/screenshots/monitor.png" alt="Журнал наблюдений рядом с чатом"></a></td><td width="50%"><a href="docs/screenshots/permissions.png"><img src="docs/screenshots/permissions.png" alt="Настройки разрешений Telegram в светлой теме"></a></td></tr><tr><td><b>Наблюдения.</b> Чат остаётся открыт рядом со списком проверок.</td><td><b>Разрешения.</b> Действия сгруппированы, для каждого можно выбрать правило.</td></tr></table>
 
-В разделе **Настройки → Telegram → Аккаунт** сохрани одну пару API ID и hash. Нажми **Добавить аккаунт** и отсканируй QR на телефоне из нужного аккаунта через **Настройки → Устройства → Подключить устройство**. Повтори для остальных аккаунтов. Список переключает аккаунт на экране. Пока Dictator запущен, все подключённые сессии принимают новые сообщения параллельно. У каждого аккаунта есть счётчик входящих за текущее подключение. Уведомления агент отправляет по настроенным правилам. Сессии восстанавливаются при следующем запуске.
+Снимки сделаны в Windows-приложении на демонстрационном профиле. Нажмите на изображение, чтобы открыть его в полном размере.
 
-Ниже — описание исходного проекта и его дистрибутива.
+## Запуск на Windows
 
-## Dictator for Windows
-
-![Dictator для Windows, ИИ-агент с Telegram и Deep Memory](site/assets/og.png)
-
-Dictator — бесплатный ИИ-агент для Windows с открытым кодом. Поручите ему работу с приложениями, Chrome и файлами, попросите пересказать переписку в Telegram или запустить задачу по расписанию. [Hermes Agent](https://github.com/NousResearch/hermes-agent) работает на самом ПК или в изолированной среде Docker. Задачи можно отправлять из приложения или через собственного Telegram-бота.
-
-[Скачать для Windows](../../releases/latest) · [Сайт на русском](https://diktator.uz/ru/) · [Справка для ИИ-агентов](site/llms.txt) · [Конфиденциальность](PRIVACY.md)
-
-## Что умеет Dictator
-
-- **Управление Windows и Chrome.** Работает с файлами и приложениями через Windows UI Automation, ищет информацию в Chrome, смотрит календарь Outlook и управляет напоминаниями.
-- **Изоляция в Docker.** Hermes можно запустить в контейнере Debian через Docker Desktop с отдельной рабочей областью и управляемым доступом к сети. В нативном режиме у агента права вашего пользователя Windows.
-- **Аккаунт Telegram и бот.** Агент ищет сообщения в разрешённых чатах, составляет сводки и отвечает по вашим правилам. Через личного бота можно давать задания с телефона, пока ПК включён.
-- **Deep Memory и интерактивный граф.** При включении Hindsight и PostgreSQL хранят извлечённые факты и граф памяти на вашем ПК. Если выбрана облачная модель, для извлечения фактов её поставщику могут отправляться фрагменты беседы.
-- **Фоновые задачи.** Таймеры, повторяющиеся задачи и наблюдение за выбранными чатами Telegram. Действия агента видны в журнале.
-- **Модели и расширения.** Можно выбрать облачную или локальную модель, подключить инструменты MCP и включить отдельные элементы из проверенных наборов навыков в нативном режиме. Доступна и локальная диктовка Whisper.
-
-Это независимый порт [Telegram Dictator для macOS](https://github.com/TelegramMessenger/Dictator) на Windows.
-Для обратной связи используйте [GitHub Issues](../../issues), [почту](mailto:abdupattoyevsarvar@gmail.com) или [Telegram](https://t.me/sarvarbekabdupattoyev).
-
-## Установка
-
-Скачайте `Dictator-Setup-<версия>.exe` со страницы [**Releases**](../../releases/latest) и запустите его
-(Windows 10 1809+ или Windows 11, 64-бит). Установщик небольшой (~4 МБ) и всё остальное скачивает сам.
-Он работает на узбекском, английском и русском.
-
-Что спрашивает установщик, по порядку:
-
-1. **Доступ** — «для всех пользователей» (запрос UAC, рекомендуется) или «только для меня».
-2. **Разрешения** — микрофон (голосовой ввод), запуск вместе с Windows, не давать компьютеру засыпать, пока агент
-   работает, и как агент управляет компьютером: полный доступ (native) или изоляция (Docker).
-3. **AI-модель** — подписка ChatGPT, Claude, OpenAI, OpenRouter, Grok, Ollama Cloud, локальная Ollama (вы
-   выбираете модель), LM Studio или «позже».
-4. **Модель речи** — Whisper (с видеокартой NVIDIA автоматически `large-v3-turbo`, иначе `small`).
-5. **Необходимые компоненты** — агент Hermes, ускорение на GPU NVIDIA (если есть видеокарта), глубокая память на этом
-   ПК, Docker Desktop (режим изоляции), команды `dictator` в PATH, ярлык на рабочем столе.
-
-После этого установщик сам, больше ничего не спрашивая, скачивает и проверяет:
-
-| Что | Откуда | Проверка |
-|---|---|---|
-| uv 0.13.5 | github.com/astral-sh/uv | фиксированный SHA-256 |
-| Python 3.12.15 | github.com/astral-sh/python-build-standalone | фиксированный SHA-256 |
-| Библиотеки Python | PyPI | хеши из `uv.lock` |
-| Среда Visual C++ (если её нет или она старше 14.40) | Microsoft (aka.ms) | подпись Authenticode (Microsoft) |
-| Hermes Agent | github.com/NousResearch/hermes-agent | официальный установщик, фиксированный коммит |
-| Модель Whisper | huggingface.co (Systran / mobiuslabs) | — |
-| Глубокая память (Hindsight + PostgreSQL) | PyPI (`hindsight-api-slim` 1.1.0) | фиксированная версия |
-| Ollama + модель (если выбрана) | github.com/ollama/ollama, ollama.com | фиксированный SHA-256 |
-| Docker Desktop (если выбран) | winget | хеш из манифеста winget |
-
-В зависимости от скорости интернета это занимает 5–20 минут. Если Python или библиотеки установить не удалось,
-установщик останавливается, ничего не скопировав, — Dictator, который не запускается, не останется.
-
-Программа ставится в `C:\Program Files\Dictator`, ваши данные — в `%LOCALAPPDATA%\Dictator`. При установке поверх
-уже настроенного Dictator ваши настройки (провайдер, язык, режим) сохраняются, дополняется только недостающее.
-При удалении (Параметры → Приложения) спрашивается, удалять ли и ваши данные.
-
-**SmartScreen:** у установщика пока нет цифровой подписи, поэтому Windows может показать «Windows protected your
-PC» — выберите *More info → Run anyway*. Файл можно сверить с `SHA256SUMS.txt` из релиза:
+Понадобятся Git и [uv](https://docs.astral.sh/uv/getting-started/installation/). В PowerShell выполните следующие команды.
 
 ```powershell
-Get-FileHash .\Dictator-Setup-*.exe -Algorithm SHA256
+git clone https://github.com/sntroop/Dictator-Agent-Desktop.git
+cd Dictator-Agent-Desktop
+uv sync --locked --extra all --python 3.12
+& ".\Dictator Local.cmd"
 ```
 
-Тихая установка (для IT): `Dictator-Setup-<версия>.exe /VERYSILENT /PROVIDER=chatgpt /WHISPER=auto /MODE=native` —
-все параметры перечислены в начале [installer/dictator.iss](installer/dictator.iss).
+1. В настройках модели выберите провайдера и подключите модель. На главной странице запустите агент и дождитесь готовности.
+2. Для работы с личными чатами откройте **Telegram → Аккаунт**. Введите свой `api_id` и `api_hash`, полученные на [my.telegram.org](https://my.telegram.org/), и выберите вход по QR. Подтверждение выполняется на телефоне.
+3. В разделе **Разрешения** выберите доступные действия и закройте нужные чаты для агента. Для работы только с файлами и проектами подключение Telegram можно пропустить.
 
-При первом запуске Dictator показывает пошаговую настройку:
-1. На странице **Модель** выберите провайдера:
-   - **Подписка ChatGPT (вход через Codex)**: нажмите *Войти через ChatGPT*. Программа покажет код и откроет
-     `auth.openai.com/codex/device`; введите код и разрешите доступ. API-ключ не нужен, используются лимиты
-     ChatGPT Plus/Pro/Business. Вход в приложении или CLI Codex не нарушается (Dictator получает свой сеанс).
-   - Другие провайдеры: введите API-ключ (он хранится зашифрованным через DPAPI).
-2. **Главная** → *Запустить*. Когда агент будет готов, можно писать на странице **Чат**.
-3. На странице **Telegram** подключите аккаунт (api_id/api_hash с my.telegram.org, номер телефона и код вы вводите
-   сами).
-4. По желанию сохраните токен от @BotFather на странице **Telegram-бот** и включите бота. Нажмите **Получить код привязки** и отправьте `/pair <код>` в личном чате с ботом.
+Профиль этой сборки хранится в `%LOCALAPPDATA%\DictatorLocal`. При использовании облачной модели данные, необходимые для ответа, передаются выбранному провайдеру. Обновления из этой ветки устанавливаются через `git pull --ff-only` и повторный `uv sync --locked --extra all --python 3.12`. [Обработка данных](PRIVACY.md)
 
-## Режимы работы
-
-| | Native (по умолчанию) | Docker |
-|---|---|---|
-| Где работает агент | В Windows, `%LOCALAPPDATA%\Dictator\hermes` | В контейнере `dictator-agent` |
-| Управление компьютером | Полное: терминал, файлы, программы + UI Automation | Только через инструменты Dictator (UI Automation, PowerShell — по запросу) |
-| Ключ модели | Добавляется прокси, но агент работает под тем же пользователем, что и вы | Никогда не попадает в контейнер |
-| Прямой доступ агента к сети | Через сеть Windows | Можно отключить для контейнера (`--network none`) |
-
-В обоих режимах каждый запрос агента к модели проходит через прокси Dictator (с новым токеном при каждом запуске).
-Если сеанс, читавший сообщения посторонних, хочет выполнить рискованное действие, сначала спрашивают вас (injection
-guard). Для действий в Telegram действуют правила Разрешить / Спросить / Никогда.
-
-## Командная строка
+## Для разработки
 
 ```powershell
-agent-harness status | start | stop | restart | reset | journal
-agent-harness ask local-1 "привет"
-agent-harness config show
-dictator doctor          # шаги настройки (в том числе для других AI-агентов)
-dictator mcp             # MCP-сервер для Claude Code / Claude Desktop: claude mcp add dictator -- dictator mcp
+uv sync --locked --extra all --extra dev --python 3.12
+uv run --frozen ruff check src tests scripts
+uv run --frozen pytest -q
 ```
 
-## Отличия от версии для macOS
+Приложение написано на Python и PySide6, личные аккаунты Telegram подключаются через Telethon. Интерфейс находится в [src/dictator/app](src/dictator/app), интеграция с Telegram — в [src/dictator/telegram](src/dictator/telegram), наблюдения и расписания — в [src/dictator/automation](src/dictator/automation).
 
-- В Telegram Desktop нет встроенного чата «AI Assistant». Его заменяют окно чата программы и Telegram-бот. Действия
-  агента в Telegram выполняет в вашем аккаунте Telethon.
-- Виджеты Loom и дополнения, меняющие экраны Telegram, есть только в Telegram for macOS. В Windows агент отвечает
-  текстом, таблицами, изображениями или файлами.
-- Вместо AppleScript используются скрипты PowerShell/COM и UI Automation.
+## Происхождение
 
-## Для разработчиков
-
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — структура; `docs/study/` — подробный разбор исходного проекта.
-
-```powershell
-uv sync --extra all --extra dev          # с видеокартой NVIDIA также: --extra cuda
-uv run ruff check src tests scripts
-uv run pytest -q
-powershell -ExecutionPolicy Bypass -File install.ps1   # установка из исходников (с ярлыком в меню «Пуск»)
-```
-
-Smoke-тесты (без API-ключа, с фиктивной моделью): `scripts/smoke_native.py`, `scripts/smoke_docker.py`.
-
-### Релиз (установщик для Windows)
-
-```powershell
-winget install JRSoftware.InnoSetup                          # один раз
-powershell -ExecutionPolicy Bypass -File installer\build.ps1   # -> dist\Dictator-Setup-<версия>.exe
-```
-
-На GitHub: повысьте версию в `pyproject.toml` (и допишите `CHANGELOG.md`), затем
-`git tag v<версия> && git push origin v<версия>`. [Release workflow](.github/workflows/release.yml) прогоняет
-тесты, собирает Setup.exe, устанавливает и удаляет его на чистой Windows и публикует в GitHub Release
-`Dictator-Setup-<версия>.exe` и `SHA256SUMS.txt`. Цифровая подпись необязательна: запишите полную команду
-`signtool sign ... $f` в секрет репозитория `SIGNTOOL`.
-
-Устройство установщика: [installer/dictator.iss](installer/dictator.iss) (страницы и шаги),
-[src/dictator/cli/installer.py](src/dictator/cli/installer.py) (шаги от имени пользователя: настройки, Whisper,
-Hermes, глубокая память, Ollama), [installer/lang/](installer/lang) (тексты на узбекском, английском и русском).
+Независимый форк [Dictator for Windows 0.6.1](https://github.com/sarvarbekabdupattoyev/dictator-win/tree/v0.6.1). Оригинальный ассистент Telegram для macOS разрабатывается в [TelegramMessenger/Dictator](https://github.com/TelegramMessenger/Dictator) и [telegram-macos](https://github.com/TelegramMessenger/telegram-macos). Для запуска заданий используется [Hermes Agent](https://github.com/NousResearch/hermes-agent). Лицензия Windows-проекта — [Apache 2.0](LICENSE).
